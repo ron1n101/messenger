@@ -9,6 +9,7 @@ Server -> client:
   {"type": "message", "id": "<uuid>", "from": "alice", "from_user_id": "<uuid>",
    "message_type": 3, "ciphertext": "<base64>", "timestamp": "<ISO 8601>"}
   {"type": "sent", "client_message_id": "abc", "id": "<uuid>"}
+  {"type": "delivered", "id": "<uuid>"}   - the recipient acked the message
   {"type": "error", "detail": "...", "client_message_id": "abc" | null}
 
 The server can NOT read ciphertext: it's libsignal ciphertext.

@@ -191,3 +191,60 @@ def test_refresh_token_is_not_accepted_for_websocket(ws_client):
         with ws_client.websocket_connect(f"/ws?token={alice['refresh_token']}") as websocket:
             websocket.receive_json()
     assert closed.value.code == 1008
+
+
+def test_relay_log_shows_only_ciphertext(ws_client):
+    """Server log: sender, recipient, type and ciphertext - and nothing else."""
+    import logging
+    from app.core.relay_log import logger as relay_logger
+
+    records: list[str] = []
+
+    class Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record.getMessage())
+
+    handler = Collect()
+    relay_logger.addHandler(handler)
+    try:
+        alice = _register(ws_client, "alice_log")
+        bob = _register(ws_client, "bob_log")
+        ciphertext = _ciphertext("plaintext the server must never see")
+        with ws_client.websocket_connect(f"/ws?token={bob['access_token']}") as bob_ws, \
+             ws_client.websocket_connect(f"/ws?token={alice['access_token']}") as alice_ws:
+            alice_ws.send_json({"type": "send", "to": "bob_log", "message_type": 2, "ciphertext": ciphertext})
+            assert alice_ws.receive_json()["type"] == "sent"
+            delivered = bob_ws.receive_json()
+            bob_ws.send_json({"type": "ack", "id": delivered["id"]})
+            _wait_until_processed(bob_ws)
+    finally:
+        relay_logger.removeHandler(handler)
+
+    queued = [line for line in records if line.startswith("alice_log -> bob_log")]
+    assert len(queued) == 1
+    assert "type=2" in queued[0] and f"ciphertext={ciphertext}" in queued[0]
+    assert any(line.startswith("delivered to bob_log (online)") for line in records)
+    assert any(line.startswith("ack from bob_log") and "deleted from queue" in line for line in records)
+    assert not any("plaintext the server must never see" in line for line in records)
+
+
+def test_sender_is_told_when_message_is_delivered(ws_client):
+    alice = _register(ws_client, "alice_dlv")
+    bob = _register(ws_client, "bob_dlv")
+    with ws_client.websocket_connect(f"/ws?token={bob['access_token']}") as bob_ws, \
+         ws_client.websocket_connect(f"/ws?token={alice['access_token']}") as alice_ws:
+        alice_ws.send_json({"type": "send", "to": "bob_dlv", "message_type": 2,
+                            "ciphertext": _ciphertext(), "client_message_id": "c1"})
+        sent = alice_ws.receive_json()
+        assert sent["type"] == "sent"
+
+        message = bob_ws.receive_json()
+        bob_ws.send_json({"type": "ack", "id": message["id"]})
+
+        delivered = alice_ws.receive_json()
+        assert delivered == {"type": "delivered", "id": sent["id"]}
+
+        # A second ack for the same message deletes nothing and sends no second "delivered".
+        bob_ws.send_json({"type": "ack", "id": message["id"]})
+        _wait_until_processed(bob_ws)
+        _wait_until_processed(alice_ws)
