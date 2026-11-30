@@ -88,6 +88,8 @@ if (Qt6_FOUND)
         src/gui/widgets.h
         src/gui/ascii_statue.cpp
         src/gui/ascii_statue.h
+        src/gui/login_window.cpp
+        src/gui/login_window.h
         src/gui/resources/gui.qrc
     )
     set_target_properties(messenger_gui_lib PROPERTIES AUTOMOC ON AUTORCC ON)
