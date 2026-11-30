@@ -7,46 +7,44 @@
 class SignalContextManager
 {
 public:
-    // Единственный объект (синглтон Майерса, теория 1.2).
+    // The only instance (Meyers singleton).
     static SignalContextManager &instance();
 
-    // Копировать синглтон нельзя.
+    // Not copyable.
     
-    // запрет на копирование 
     SignalContextManager (const SignalContextManager &) = delete;
     
-    // запрет оператора присваивания копированием (= delete)
     SignalContextManager  &operator = (const SignalContextManager &) = delete;
     
-    // Создать контекст и настроить: провайдер, блокировки, логи.
-    // Идемпотентна: повторный вызов ничего не создаёт и возвращает true.
-    // Возвращает false, если что-то не удалось (контекст тогда не создаётся).
+    // Creates the context and sets up the provider, locking and logging.
+    // Safe to call twice: the second call does nothing and returns true.
+    // Returns false if something fails (no context is created then).
     bool initialize();
 
-    // Уничтожить контекст. Повторный вызов безопасен.
+    // Destroys the context. Safe to call more than once.
     void shutdown();
 
     bool isInitialized() const;
 
-    // Контекст для функций libsignal; nullptr, если не инициализирован.
+    // Context for libsignal calls; nullptr if not initialized.
     signal_context *rawContext() const;
 
 private:
-    // Приватный конструктор: создать объект может только instance().
+    // Private constructor: only instance() can create the object.
     SignalContextManager() = default;
     ~SignalContextManager();
 
-    // Коллбэки для библиотеки. static — потому что у них нет this (теория 1.3).
-    // Сигнатуры — из signal_context_set_locking_functions и signal_context_set_log_function.
+    // Static callbacks for libsignal (it has no idea about `this`, we pass it as user_data).
+    // Signatures come from signal_context_set_locking_functions / signal_context_set_log_function.
     static void lockFunc(void *user_data);
     static void unlockFunc(void *user_data);
     static void logFunc(int level, const char *message, size_t len, void *user_data);
 
     signal_context *m_context = nullptr;
 
-    // рекурсивный мьютекс для библиотеки
+    // recursive mutex for libsignal (it may lock several times on one thread)
     std::recursive_mutex m_libraryMutex;
     
-    // обычный мьютекс для наших методов
+    // plain mutex for our own methods
     mutable std::mutex m_stateMutex;
 };

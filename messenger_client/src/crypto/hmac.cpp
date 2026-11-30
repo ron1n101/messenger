@@ -12,15 +12,15 @@ using namespace CryptoInternal;
 
 Bytes CryptoUtils::hmacSha256(const Bytes &key, const Bytes &data)
 {
-    // ШАГ 1: EvpMacPtr mac(EVP_MAC_fetch(nullptr, "HMAC", nullptr));  + throwIfNull
+    // Fetch the HMAC implementation.
     EvpMacPtr mac(EVP_MAC_fetch(nullptr, "HMAC", nullptr));
     throwIfNull(mac.get(), "EVP_HMAC_fetch");
     
-    // ШАГ 2: EvpMacCtxPtr ctx(EVP_MAC_CTX_new(mac.get()));            + throwIfNull
+    // New MAC context.
     EvpMacCtxPtr ctx (EVP_MAC_CTX_new(mac.get()));
     throwIfNull(ctx.get(), "EVP_MAC_CTX_new");
 
-    // ШАГ 3: параметр «какой хэш внутри»:
+    // Tell HMAC which hash to use inside (SHA-256).
     //   OSSL_PARAM params[] = {
     //       OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, const_cast<char*>("SHA256"), 0),
     //       OSSL_PARAM_construct_end()
@@ -31,28 +31,25 @@ Bytes CryptoUtils::hmacSha256(const Bytes &key, const Bytes &data)
     };
 
 
-    // ШАГ 4: EVP_MAC_init(ctx, key_ptr, key.size(), params)
-    //   ЛОВУШКА: пустой ключ. Я проверил: при key == nullptr с длиной 0 EVP_MAC_init
-    //   возвращает 0 (ошибка), а при любом НЕ nullptr указателе — работает.
-    //   RFC допускает пустой ключ. Как получишь «не-nullptr» для пустого вектора?
-    //   (подсказка: ты уже решал похожее в hkdf с ikm_ptr/salt_ptr — но там было наоборот)
+    // Init with the key.
+    // Gotcha: with key == nullptr and length 0 EVP_MAC_init fails, but any non-null pointer works.
+    // An empty key is allowed by the RFC, so we pass a dummy non-null pointer in that case.
     
     static const uint8_t kDummy = 0;
     const uint8_t *key_ptr = key.empty() ? &kDummy : key.data();
     throwIfFailed(EVP_MAC_init(ctx.get(), key_ptr, key.size(), params), "EVP_MAC_init");
 
-    // ШАГ 5: EVP_MAC_update(ctx, data_ptr, data.size())
-    //   Пустой data: можно ли вызвать update с nullptr, 0? Реши сам или проверь экспериментом.
+    // Feed the data (an empty message is fine).
 
     if (!data.empty())
     {
         throwIfFailed(EVP_MAC_update(ctx.get(), data.data(), data.size()), "EVP_MAC_Update");
     }
-    // ШАГ 6: выход:
+    // Get the result out.
     //   Bytes out(kHmacSha256Len);
     //   size_t outLen = 0;
     //   EVP_MAC_final(ctx, out.data(), &outLen, out.size())
-    //   Проверь, что outLen == 32 (иначе исключение).
+    // Should always be 32 bytes - throw if not.
     Bytes out(kHmacSha256Len);
     size_t outLen = 0;
      
@@ -61,7 +58,6 @@ Bytes CryptoUtils::hmacSha256(const Bytes &key, const Bytes &data)
     {
         throw CryptoException ("EVP_MAC_final returned unexpected length: "+std::to_string(outLen));
     }
-    // ШАГ 7: return out;
     return out;
 }
 
@@ -126,8 +122,7 @@ Bytes CryptoUtils::HmacSha256::final()
 bool CryptoUtils::hmacSha256Verify(const Bytes &key, const Bytes &data, const Bytes &expectedMac)
 {
 
-    // 1) если expectedMac.size() != kHmacSha256Len — сразу false
-    //    (длина тега не секрет, поэтому ранний выход допустим)
+    // Wrong length -> not our MAC. The tag length isn't a secret, so returning early is fine.
     if(expectedMac.size() != kHmacSha256Len)
     {
         return false;
@@ -135,7 +130,7 @@ bool CryptoUtils::hmacSha256Verify(const Bytes &key, const Bytes &data, const By
     // 2) Bytes actual = hmacSha256(key, data);
     Bytes actual = hmacSha256(key, data);
     // 3) return CRYPTO_memcmp(actual.data(), expectedMac.data(), kHmacSha256Len) == 0;
-    //    ВОПРОС: почему нельзя просто actual == expectedMac (оператор == у vector)?
-    //    Подсказка: «timing attack». Загугли это слово и сформулируй одним предложением.
+    // Constant-time compare (CRYPTO_memcmp): a plain == would stop at the first differing byte
+    // and leak through timing how much of the MAC was right.
     return CRYPTO_memcmp(actual.data(), expectedMac.data(), kHmacSha256Len) == 0;
 }   

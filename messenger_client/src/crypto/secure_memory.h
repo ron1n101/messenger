@@ -16,10 +16,10 @@ public:
     explicit SecureBuffer(size_t size);
     ~SecureBuffer();
 
-    SecureBuffer (const SecureBuffer &) = delete;   // Запрет на создание нового объекта копией
-    SecureBuffer &operator=(const SecureBuffer &) = delete; // Запрет на копирование уже в созданый объект
-    SecureBuffer(SecureBuffer &&other) noexcept;        // создать новый объект забрав ресурсы с предыдущего
-    SecureBuffer &operator=(SecureBuffer &&other) noexcept; // передать ресурсы уже созданному объекту
+    SecureBuffer (const SecureBuffer &) = delete;   // no copies of secrets
+    SecureBuffer &operator=(const SecureBuffer &) = delete; // no copy-assignment either
+    SecureBuffer(SecureBuffer &&other) noexcept;        // move: take the buffer from other
+    SecureBuffer &operator=(SecureBuffer &&other) noexcept; // move-assign: same, wiping our old contents first
 
     uint8_t *data();
     const uint8_t *data() const;

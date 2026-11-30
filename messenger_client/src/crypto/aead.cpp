@@ -20,7 +20,7 @@ CryptoUtils::AeadCipherText CryptoInternal::aesGcmEncryptWithIv(
     const Bytes &key, const Bytes &iv, const Bytes &plainText, const Bytes &aad
 )
 {
-    // ШАГ 0: валидация key и iv (см. «требование 1»). Исключение — CryptoException.
+    // Check key and IV sizes first, before OpenSSL gets anything.
     if (key.size() != kKeyLen) {
         throw CryptoException("Invalid key length");
     }
@@ -28,24 +28,18 @@ CryptoUtils::AeadCipherText CryptoInternal::aesGcmEncryptWithIv(
     if (iv.size() != kIvLen) {
         throw CryptoException("Invalid IV length");
     }
-    // ШАГ 1: EvpCipherCtxPtr ctx(EVP_CIPHER_CTX_new());  + throwIfNull
     EvpCipherCtxPtr ctx(EVP_CIPHER_CTX_new());
     throwIfNull(ctx.get(), "Create EVP_CIPHER_CTX_new");
 
-    // ШАГ 2: инициализация в ДВА этапа:
-    //   (а) EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr)  — только алгоритм
+    // Init happens in three calls: pick the cipher, set the IV length, then give it key + IV.
     throwIfFailed(EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr), "Created (EVP_AES_256_GCM) EV_EncryptInit_ex");
     
-    //   (б) EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, kIvLen, nullptr)
     throwIfFailed(EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_AEAD_SET_IVLEN, kIvLen, nullptr), "Created (set aead, ivlen)EVP_CIPHER_CTX_ctrl failed");
     
-    //   (в) EVP_EncryptInit_ex(ctx, nullptr, nullptr, key.data(), iv.data())  — ключ и IV
     throwIfFailed(EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr, key.data(), iv.data()), "Created: (init key and IV) EVP_EncryptInit_ex failed");
-    //   ВОПРОС: почему IV нельзя передать сразу в (а)? Подумай, зачем (б) стоит между ними.
+    // The IV length has to be set before the IV itself, that's why it's split up like this.
 
-    // ШАГ 3: AAD — EVP_EncryptUpdate с out == nullptr.
-    //   Это не опечатка: так OpenSSL отличает AAD от данных.
-    //   ВОПРОС: что вернёт aad.data(), если вектор пустой? Как ты обошёл это в hkdf?
+    // AAD goes through EncryptUpdate with out == nullptr - that's how OpenSSL tells AAD apart from data.
 
     
     // alternative way (for small aad)
@@ -57,33 +51,30 @@ CryptoUtils::AeadCipherText CryptoInternal::aesGcmEncryptWithIv(
     }
     
     
-    // ШАГ 4: шифрование. Размер выходного буфера = ? (см. «размер шифротекста»)
-    //   ВОПРОС: какого типа длина во входном параметре EVP_EncryptUpdate?
-    //   Что произойдёт при plaintext.size() > INT_MAX (а у нас будут файлы)? Проверь.
-    Bytes cipherText(plainText.size() + EVP_MAX_BLOCK_LENGTH); // +16 для AES-GCM, но безопаснее выделить больше
+    // Encrypt. EncryptUpdate takes int lengths, so huge inputs are rejected above (INT_MAX check).
+    Bytes cipherText(plainText.size() + EVP_MAX_BLOCK_LENGTH); // GCM doesn't pad, but a bit of extra room costs nothing
     int written = 0;
     if(!plainText.empty())
     {
         throwIfFailed(EVP_EncryptUpdate(ctx.get(), cipherText.data(), &written, plainText.data(), static_cast<int>(plainText.size())), "EVP_EncryptUpdate failed");
     }
     
-    // ШАГ 5: EVP_EncryptFinal_ex — обязательно, даже если пишет 0 байт.
+    // Final is required even though GCM writes 0 bytes here.
     // throwIfFailed(EVP_EncryptFinal_ex(ctx.get(), cipherText.data(), nullptr), "EVP_EncryptFinal_ex failed");
-    int finalWritten = 0;   // сколько байт записано в cipherText.data() после Final
-    throwIfFailed(EVP_EncryptFinal_ex(ctx.get(), cipherText.data() + written, &finalWritten), "EVP_EncryptFinal_ex failed"); // Final записывает в cipherText.data() начиная с written, поэтому +written
-    cipherText.resize(static_cast<size_t> (written + finalWritten)); // обрезаем лишние байты, если они были выделены
+    int finalWritten = 0;   // bytes written by Final
+    throwIfFailed(EVP_EncryptFinal_ex(ctx.get(), cipherText.data() + written, &finalWritten), "EVP_EncryptFinal_ex failed"); // Final continues right after what Update wrote
+    cipherText.resize(static_cast<size_t> (written + finalWritten)); // trim the spare room
 
-    // ШАГ 6: тег — EVP_CTRL_AEAD_GET_TAG, kTagLen байт. Только ПОСЛЕ Final.
-    Bytes tag(kTagLen); // 16 байт для AES-GCM
+    // The tag is only available after Final.
+    Bytes tag(kTagLen); // 16 bytes for AES-GCM
     throwIfFailed(EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_AEAD_GET_TAG, kTagLen, tag.data()), "EVP_CIPHER_CTX_ctrl failed"); 
-    return CryptoUtils::AeadCipherText{iv, std::move(cipherText), std::move(tag)}; // std::move — чтобы не копировать, а переместить вектор
+    return CryptoUtils::AeadCipherText{iv, std::move(cipherText), std::move(tag)}; // move, no need to copy the buffers
 }
 
-// ШАГ 7: возвращаем AeadCipherText{iv, cipherText, tag}.
 CryptoUtils::AeadCipherText CryptoUtils::aesGcmEncrypt(const Bytes &key, const Bytes &plainText, const Bytes &aad)
 {
     // 1) iv = secureRandomBytes(kIvLen)
-    // 2) вызываем внутреннюю функцию aesGcmEncryptWithIv с этим iv
+    // generate a fresh random IV and encrypt with it
     Bytes iv = secureRandomBytes(kIvLen);
     return aesGcmEncryptWithIv(key, iv, plainText, aad);
 }
@@ -91,7 +82,7 @@ CryptoUtils::AeadCipherText CryptoUtils::aesGcmEncrypt(const Bytes &key, const B
 Bytes CryptoUtils::aesGcmDecrypt(const Bytes &key, const AeadCipherText &cipherText, const Bytes &aad)
 {
     
-    // ШАГ 0: валидация key, iv И ТЕГА (см. «требования 1 и 2»)
+    // Same checks as in encrypt, plus the tag length.
     if (key.size() != kKeyLen)
     {
         throw CryptoException ("Invalid key length");
@@ -105,7 +96,7 @@ Bytes CryptoUtils::aesGcmDecrypt(const Bytes &key, const AeadCipherText &cipherT
         throw CryptoException ("Invalid tag length");
     }
 
-    // ШАГ 1-3: как у шифрования (контекст, двухэтапный init, AAD), но Decrypt*
+    // Context, init and AAD - same as encrypt, just the Decrypt* functions.
     EvpCipherCtxPtr ctx (EVP_CIPHER_CTX_new());
     throwIfNull(ctx.get(), "EVP_CIPHER_CTX_new failed");
 
@@ -118,25 +109,20 @@ Bytes CryptoUtils::aesGcmDecrypt(const Bytes &key, const AeadCipherText &cipherT
         int aadWritten = 0;
         throwIfFailed(EVP_DecryptUpdate(ctx.get(), nullptr, &aadWritten, aad.data(), static_cast<int>(aad.size())), "EVP_DecryptUpdate failed");
     }
-    // ШАГ 4: EVP_DecryptUpdate -> буфер plaintext
-    Bytes plainText(cipherText.cipherText.size() + EVP_MAX_BLOCK_LENGTH); // +16 для AES-GCM, но безопаснее выделить больше
-    WipeOut guard(plainText); // чтобы очистить буфер при выходе из функции (throw)
+    Bytes plainText(cipherText.cipherText.size() + EVP_MAX_BLOCK_LENGTH); // same spare room as in encrypt
+    WipeOut guard(plainText); // wipes the buffer on any exit, including throw
     int written = 0;
     
     if (!cipherText.cipherText.empty())
     {
         throwIfFailed(EVP_DecryptUpdate(ctx.get(), plainText.data(), &written, cipherText.cipherText.data(), static_cast<int>(cipherText.cipherText.size())), "EVP_DecryptUpdate failed");
     }
-    // ШАГ 5: ПЕРЕД Final установить тег: EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, kTagLen, ...)
-    //   ВНИМАНИЕ на константность: ctrl принимает void*, а у тебя const Bytes.
-    //   Ты уже решал похожее в hkdf — чем это оправдано здесь?
+    // The expected tag must be set before Final.
+    // ctrl() wants a non-const void*, but it only reads the tag, so the const_cast is safe.
     throwIfFailed(EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_AEAD_SET_TAG, kTagLen, const_cast<uint8_t*>(cipherText.tag.data())), "EVP_CIPHER_CTX_ctrl failed");
     
-    // ШАГ 6: EVP_DecryptFinal_ex. Результат <= 0 означает «тег не сошёлся».
-    //   В этом случае: не отдавай plaintext, а бросай исключение.
-    //   ВОПРОС: что лежит в буфере plaintext в этот момент? Что с ним нужно сделать до throw?
-    //   И подумай: нужен ли отдельный тип исключения (наследник CryptoException),
-    //   чтобы вызывающий код отличал «подделка» от «ошибка программы»?
+    // Final <= 0 means the tag didn't match: the data or the tag was tampered with.
+    // In that case we never return the plaintext - the guard above wipes it and we throw.
 
     int finalWritten = 0;
     int ret = EVP_DecryptFinal_ex(ctx.get(), plainText.data() + written, &finalWritten);
@@ -145,7 +131,7 @@ Bytes CryptoUtils::aesGcmDecrypt(const Bytes &key, const AeadCipherText &cipherT
         
         throw CryptoException ("Decryption failed: tag mismatch or corrupted ciphertext");
     }
-    plainText.resize(static_cast<size_t>(written + finalWritten)); // обрезаем лишние байты, если они были выделены
+    plainText.resize(static_cast<size_t>(written + finalWritten)); // trim the spare room
     guard.disarm();
     return plainText;
 }

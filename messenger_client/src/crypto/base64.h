@@ -4,12 +4,12 @@
 
 namespace CryptoUtils
 {
-    // Байты -> строка base64 (RFC 4648, без переносов строк).
+    // Bytes -> base64 string (RFC 4648, no line breaks).
     std::string base64Encode (const Bytes &input);
 
 
-    // Строка base64 -> байты. Строгая проверка: длина кратна 4, только символы алфавита,
-    // '=' только в конце (не больше двух). Иначе CryptoException.
+    // base64 string -> bytes. Strict: length must be a multiple of 4, alphabet chars only,
+    // '=' only at the end (at most two). Anything else throws CryptoException.
     Bytes base64Decode (const std::string &input);
 
 

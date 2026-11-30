@@ -2,7 +2,7 @@
 #include <openssl/crypto.h>
 #include <utility>
 
-// Secure Zero - затирка. Чистит за собой следы.
+// Overwrite memory with zeros in a way the compiler can't optimize away.
 void CryptoUtils::secureZero(void *ptr, size_t len)
 {
     if (ptr == nullptr || len == 0)
@@ -25,30 +25,30 @@ SecureBuffer::SecureBuffer(size_t size)
 
 SecureBuffer::~SecureBuffer()
 {
-    // TODO ШАГ 4: затереть m_size байт, начиная с m_data.get().
+    // Wipe the secret before the memory goes back.
     CryptoUtils::secureZero(m_data.get(), m_size);
-    // Освобождать память руками не надо — это сделает unique_ptr после деструктора.
+    // unique_ptr frees it after this.
 }
 
 SecureBuffer::SecureBuffer(SecureBuffer &&other) noexcept
-    : m_data(/* TODO ШАГ 5: забрать указатель у other (подсказка: std::move) */ std::move(other.m_data)),
-      m_size(/* TODO: забрать размер у other */ other.m_size)
+    : m_data(std::move(other.m_data)),
+      m_size(other.m_size)
 {
-    // TODO: у other обнулить размер (указатель у него уже пустой после std::move).
+    // other's pointer is already empty after the move, reset its size too
     other.m_size = 0;
 }
 
 SecureBuffer &SecureBuffer::operator=(SecureBuffer &&other) noexcept
 {
-    // TODO ШАГ 6а: если this == &other — вернуть *this сразу.
+    // self-assignment
     if(this == &other) return *this;
 
-    // TODO ШАГ 6б: ЗАТЕРЕТЬ то, что лежит в this сейчас (старый секрет).
+    // wipe the old secret we're about to drop
     CryptoUtils::secureZero(m_data.get(), m_size);
     m_data = std::move(other.m_data);
     m_size = other.m_size;
 
-    // TODO ШАГ 6в: забрать указатель и размер у other, у other обнулить размер.
+    // take over other's buffer
     other.m_size = 0;
     return *this;
 }

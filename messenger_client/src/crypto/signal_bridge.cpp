@@ -112,7 +112,7 @@ int SignalBridge::encryptFunc(signal_buffer **output, int cipher,
     {
         return SG_ERR_NOMEM;
     }
-    catch(...) // for ostalnih errors...
+    catch(...) // anything else
     {
         return SG_ERR_UNKNOWN;
     }
@@ -171,7 +171,7 @@ int SignalBridge::decryptFunc(signal_buffer **output, int cipher,
     {
         return SG_ERR_NOMEM;
     }
-    catch(...) // for ostalnih errors...
+    catch(...) // anything else
     {
         return SG_ERR_UNKNOWN;
     }
@@ -223,7 +223,7 @@ int SignalBridge::hmacUpdateFunc(void *hmac_context, const uint8_t *data, size_t
     }
     try
     {
-        // мы знаем что мы ищем, поэтому кастуем hmac  class HmacSha256 в hmac_context
+        // hmac_context is always our HmacSha256 object (we created it in hmacInitFunc)
         auto *hmac = static_cast<CryptoUtils::HmacSha256 *> (hmac_context);
         // update
         hmac->update(data, data_len); 
@@ -304,12 +304,12 @@ int SignalBridge::sha512InitFunc(void **digest_context, void *)
 
 int SignalBridge::sha512UpdateFunc(void *digest_context, const uint8_t *data, size_t data_len, void *)
 {
-    // проверяем, пустой ли дайджет? если пустой - возвращаем ошибку
+    // no context -> error
     if (digest_context == nullptr)
     {
         return SG_ERR_INVAL;
     }
-    // если не пустой, то мы создаём хэшер
+    // create the hasher
     try
     {
         auto *hasher = static_cast<CryptoUtils::Sha512 *> (digest_context);

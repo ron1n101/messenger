@@ -12,15 +12,15 @@ namespace CryptoUtils
     {
         public:
             Sha512();
-            // update - возможность добавить что то ещё к функции (кусок какой то)
+            // update() can be called many times, each with the next chunk of data.
             void update(const uint8_t *data, size_t len);
-            // получаем 64 байта и готовимся к следующему вызову
+            // Returns the 64-byte digest and resets for the next one.
             Bytes final();
         
         private:
-            void restart(); // чтобы начать хэш с нуля
+            void restart(); // start over from scratch
 
-            CryptoInternal::EvpMdPtr m_md;  // нужен для каждого рестарта
+            CryptoInternal::EvpMdPtr m_md;  // kept so restart() can re-init with the same algorithm
             CryptoInternal::EvpMdCtxPtr m_ctx; 
     };
 }

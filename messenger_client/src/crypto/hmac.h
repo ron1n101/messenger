@@ -3,11 +3,11 @@
 #include "openssl_raii.h"
 
 namespace CryptoUtils {
-    // Длина HMAC-SHA256 в байтах.
+    // HMAC-SHA256 output size in bytes.
     constexpr size_t kHmacSha256Len = 32;
 
-    // Вычисляет HMAC-SHA256 для данных data с ключом key.
-    // Возвращает MAC длиной 32 байта.
+    // HMAC-SHA256 of data with the given key.
+    // Always returns 32 bytes.
     Bytes hmacSha256(const Bytes &key, const Bytes &data);
 
     class HmacSha256
@@ -27,7 +27,7 @@ namespace CryptoUtils {
         bool m_finished = false;
     };
 
-    // Проверяет, что HMAC-SHA256 для данных data с ключом key совпадает с expcetedMac.
-    // Возвращает true, если совпадает, false — если нет.
+    // Checks that HMAC-SHA256(key, data) equals expectedMac.
+    // Uses a constant-time comparison.
     bool hmacSha256Verify(const Bytes &key, const Bytes &data, const Bytes &expectedMac);
 }
