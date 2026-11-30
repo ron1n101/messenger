@@ -3,10 +3,10 @@
 
 signal_protocol_session_store InMemorySessionStore::toSignalStore()
 {
-    // пустая структура
+    // start from an empty struct
     signal_protocol_session_store store{};
 
-    // поля указатели
+    // callback pointers
     store.load_session_func = &loadSession;
     store.get_sub_device_sessions_func = &getSubDeviceSessions;
     store.store_session_func = &storeSession;
@@ -16,7 +16,7 @@ signal_protocol_session_store InMemorySessionStore::toSignalStore()
 
     store.destroy_func = nullptr;
     
-    // для того чтобы нашла и вернула нужный коллбек из стора
+    // libsignal passes this back to every callback
     store.user_data = this;
     return store;
 
@@ -25,19 +25,19 @@ signal_protocol_session_store InMemorySessionStore::toSignalStore()
 
 int InMemorySessionStore::loadSession(signal_buffer **record, signal_buffer **, const signal_protocol_address *address, void *user_data)
 {
-    // находим объект
+    // our object
     auto *self = static_cast<InMemorySessionStore *> (user_data);
 
-    //ищем адрес по записи
+    // look up the address
     auto it = self->m_sessions.find(toAddressKey(address));
 
-    // если не нашли то возращаем 0
+    // not found -> 0
     if (it == self->m_sessions.end())
     {
         return 0;
     }
 
-    // если нашли, надо создать новый буффер с копией байтов
+    // found: copy the bytes into a new buffer
     signal_buffer *buffer = signal_buffer_create(it->second.data(), it->second.size());
 
     if(buffer == nullptr)
@@ -45,26 +45,26 @@ int InMemorySessionStore::loadSession(signal_buffer **record, signal_buffer **, 
         return SG_ERR_NOMEM;
     }
 
-    // отдаём буффер и говворим что "нашли"
+    // hand it over and report "found"
     *record = buffer;
     return 1;
 }
 
 int InMemorySessionStore::getSubDeviceSessions(signal_int_list **sessions, const char *name, size_t name_len, void *user_data)
 {
-    // надо найти наш объект
+    // our object
     auto *self = static_cast<InMemorySessionStore *> (user_data);
 
-    //создаём пустой список чисел библиотеки
+    // empty list of device ids
     signal_int_list *list = signal_int_list_alloc();
     if (list == nullptr)
     {
         return SG_ERR_NOMEM;
     }
-    // имя которое надо найти - строка
+    // the name we're looking for
     const std::string wanted(name, name_len);
 
-    // пройтись по всем сессиям - собрать номера устройств
+    // collect device ids of all sessions with that name
     for (const auto &entry : self->m_sessions)
     {
         if (entry.first.first == wanted && entry.first.second != 1)
@@ -73,18 +73,18 @@ int InMemorySessionStore::getSubDeviceSessions(signal_int_list **sessions, const
         }
     }
 
-    // отдаём список и возвращаем количество 
+    // hand over the list, return the count
     *sessions = list;
     return static_cast<int>(signal_int_list_size(list));
 }
 
 int InMemorySessionStore::storeSession(const signal_protocol_address *address, uint8_t *record, size_t record_len, uint8_t *, size_t , void *user_data)
 {
-    // находим объект
+    // our object
     auto *self = static_cast<InMemorySessionStore *> (user_data);
 
     try
-    {   // кладём копию байтов в map
+    {   // store our own copy
         self->m_sessions[toAddressKey(address)] = Bytes(record, record + record_len);
         return 0;
     }
@@ -99,7 +99,7 @@ int InMemorySessionStore::containsSession(const signal_protocol_address *address
 {
     auto *self = static_cast<InMemorySessionStore*> (user_data);
     
-    // возвращаем 1, если запись есть, иначе возвращаем 0
+    // 1 if we have it, 0 if not
     return self->m_sessions.count(toAddressKey(address)) > 0 ? 1 : 0;
 }
 

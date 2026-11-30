@@ -6,10 +6,10 @@
 #include <string>
 
 
-// обработчик ошибок, свой делитор, дата когда был создан ключ
+// helpers: error check, deleter for the prekey list
 namespace{
 
-    // обработчик ошибок
+    // libsignal error code -> SignalException
     void throwIfSignalError(int result, const char *operation)
     {
         if (result < 0)
@@ -19,7 +19,7 @@ namespace{
     }
 
 
-    // делитор
+    // frees the whole linked list libsignal gives us
     struct PreKeyListFree
     {
         void operator() (signal_protocol_key_helper_pre_key_list_node *head) const
@@ -88,14 +88,14 @@ std::vector<SignalPtr<session_pre_key>> KeyGenerationService::generatePreKeys(
         throw CryptoException("generateKeys: firstId out of range");
     }
 
-    // строим связный список
+    // libsignal returns the prekeys as a linked list
     signal_protocol_key_helper_pre_key_list_node *rawHead = nullptr;
     throwIfSignalError(signal_protocol_key_helper_generate_pre_keys(&rawHead, firstId, count, m_context), "generate_pre_keys");
 
-    // кидаем список во временную обёртку
+    // hand it to a temporary owner right away
     std::unique_ptr<signal_protocol_key_helper_pre_key_list_node, PreKeyListFree> head(rawHead);
 
-    // перекидываем ключи сразу в вектор и резервируем место под count
+    // copy the keys into a vector (each one gets its own reference)
     std::vector<SignalPtr<session_pre_key>> result;
     result.reserve(count);
 

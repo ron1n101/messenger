@@ -3,29 +3,29 @@
 #include "crypto/types.h"
 #include "core/store/store_utils.h"
 
-// класс хранилища
+// session store, in memory
 class InMemorySessionStore
 {
 public:
     InMemorySessionStore() = default;
     
-    // запрет на копирование
+    // not copyable
     InMemorySessionStore (const InMemorySessionStore &) = delete;
 
-    // запрет оператора присваивания копированием (= delete)
+    // not copy-assignable either
     InMemorySessionStore &operator = (const InMemorySessionStore &) = delete;
 
-    // собираем сигнал структуру
+    // build the libsignal struct
     signal_protocol_session_store toSignalStore();
 
-    // сколько сессий хранится (это для тестов)
+    // how many sessions we have (tests use it)
     size_t size() const
     {
         return m_sessions.size();
     }
 
 private:
-    // коллбеки
+    // callbacks
     static int loadSession(signal_buffer **record, signal_buffer **user_record, const signal_protocol_address *address, void *user_data);
     
     static int getSubDeviceSessions(signal_int_list **sessions, const char *name, size_t name_len, void *user_data);
@@ -38,6 +38,6 @@ private:
 
     static int deleteAllSession (const char *name, size_t name_len, void *user_data);
 
-    // словарь
+    // address -> serialized session
     std::map<AddressKey, Bytes> m_sessions;
 };

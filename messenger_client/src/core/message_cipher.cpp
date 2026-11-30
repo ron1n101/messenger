@@ -17,7 +17,7 @@ namespace {
     using SessionCipherPtr = std::unique_ptr<session_cipher, SessionCipherFree>;
     using SecretBufferPtr = std::unique_ptr<signal_buffer, decltype(&signal_buffer_bzero_free)>;
 
-    // адрес собеседника
+    // peer address (doesn't own the name - the string must outlive it)
     signal_protocol_address makeAddress(const std::string &name, int deviceId)
     {
         if (name.empty())
@@ -31,7 +31,7 @@ namespace {
         return address;
     }
 
-    // создаём Session_Cipher для собеседника
+    // session_cipher for one peer
     SessionCipherPtr makeCipher(signal_protocol_store_context *stores, const signal_protocol_address *address, signal_context *context)
     {
         session_cipher *raw = nullptr;
@@ -55,19 +55,17 @@ MessageCipher::MessageCipher(signal_context *context, ProtocolStoreContext &stor
 
 EncryptedMessage MessageCipher::encrypt (const std::string &contactName, int deviceId, const Bytes &plainText)
 {
-    // адрес
     const signal_protocol_address address = makeAddress(contactName, deviceId);
     
-    // без сессии нельзя шифровать - выдаём ошибку
+    // can't encrypt without a session
     if (!m_stores.hasSession(contactName, deviceId))
     {
         throw SignalException("encrypt: no session", SG_ERR_NO_SESSION);
     }
 
-    // сам шифровальщик
     SessionCipherPtr cipher = makeCipher (m_stores.get(), &address, m_context);
 
-    // шифруем
+    // encrypt
     static const uint8_t kEmpty = 0;
     ciphertext_message *raw = nullptr;
     int result = session_cipher_encrypt(cipher.get(), plainText.empty() ? &kEmpty : plainText.data(), plainText.size(), &raw);
@@ -76,34 +74,33 @@ EncryptedMessage MessageCipher::encrypt (const std::string &contactName, int dev
         throw SignalException ("session_cipher_encrypt failed", result);
     }
 
-    // зашифрованное сообщение - в обёртку
+    // wrap the result
     SignalPtr<ciphertext_message> message(raw);
 
-    // достаём тип и байты
+    // pull out the type and the serialized bytes
     EncryptedMessage encrypted;
     encrypted.type = ciphertext_message_get_type(message.get());
     signal_buffer *serialized = ciphertext_message_get_serialized(message.get());
     encrypted.body = Bytes(signal_buffer_data(serialized), signal_buffer_data(serialized) + signal_buffer_len(serialized));
 
-    // возвращаем результат
     return encrypted;
 }
 
 Bytes MessageCipher::decrypt (const std::string &contactName, int deviceId, const EncryptedMessage &message)
 {
-    // адрес и проверка на пустое сообщение
+    // address + empty message check
     const signal_protocol_address address = makeAddress(contactName, deviceId);
     if (message.body.empty())
     {
         throw CryptoException ("decrypt: message is empty");
     }
 
-    // шифровальщик (сессии у получателя может не быть, поэтому не проверяет наличие сессии)
+    // no hasSession() check here: on the first message the session is created by decrypt itself
     SessionCipherPtr cipher = makeCipher(m_stores.get(), &address, m_context);
     signal_buffer *rawPlain = nullptr;
     int result = 0;
 
-    // разбираем и расшифровуем по двум типам (preKeyMessage, kSignalMessage)
+    // parse and decrypt depending on the type (PreKey or normal Signal message)
     if (message.type == kPreKeyMessage)
     {
         pre_key_signal_message *raw = nullptr;
@@ -132,14 +129,14 @@ Bytes MessageCipher::decrypt (const std::string &contactName, int deviceId, cons
     }
 
 
-    // обработка ошибки расшифровки
+    // decrypt failed (duplicate, bad MAC, unknown session...)
     if (result < 0)
     {
         throw SignalException ("session_cipher_decrypt failed", result);
     }
 
 
-    // выдаём открытый текст (сначала в обёртку с затиранием, копируем в байты и возвращем)
+    // plaintext goes through a wiping buffer, then into Bytes
     SecretBufferPtr plain (rawPlain, signal_buffer_bzero_free);
     const uint8_t *begin = signal_buffer_data(plain.get());
     return Bytes (begin, begin + signal_buffer_len(plain.get()));

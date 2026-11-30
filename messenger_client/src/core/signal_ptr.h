@@ -2,7 +2,7 @@
 #include <memory>
 #include "signal_protocol.h"
 
-// освобождаем объект libsignal с подсчётом ссылок
+// releases a ref-counted libsignal object
 struct SignalUnref
 {
     void operator ()(void *object) const
@@ -12,7 +12,7 @@ struct SignalUnref
     }
 };
 
-// создаём единый темплейт на все типы libsignal
+// one smart pointer type for all libsignal objects
 template <typename T>
 using SignalPtr = std::unique_ptr<T, SignalUnref>;
 

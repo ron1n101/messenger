@@ -10,7 +10,7 @@ namespace {
     using SignalBufferPtr = std::unique_ptr<signal_buffer, decltype(&signal_buffer_free)>;
     using SecretBufferPtr = std::unique_ptr<signal_buffer, decltype(&signal_buffer_bzero_free)>;
 
-    // создаём копию через сигналовский буффер в байты
+    // copies a signal_buffer into Bytes
     Bytes copyBuffer(const signal_buffer *buffer)
     {
         return Bytes(signal_buffer_const_data(buffer), signal_buffer_const_data(buffer) + signal_buffer_len(buffer));
@@ -19,13 +19,13 @@ namespace {
 
 InMemoryIdentityStore::InMemoryIdentityStore(const ratchet_identity_key_pair *ownIdentity, uint32_t ownRegistrationId)
 {
-    // проверка на наличие своего identity ключа
+    // our own identity key is required
     if (ownIdentity == nullptr)
     {
         throw CryptoException ("InMemoryIdentityStore: identity is null");
     }
 
-    // публичную часть передам в байты
+    // public half -> bytes
     signal_buffer *rawPublicKey = nullptr;
     if (ec_public_key_serialize(&rawPublicKey, ratchet_identity_key_pair_get_public(ownIdentity)) < 0)
     {
@@ -33,7 +33,7 @@ InMemoryIdentityStore::InMemoryIdentityStore(const ratchet_identity_key_pair *ow
     }
     SignalBufferPtr publicBuffer(rawPublicKey, signal_buffer_free);
 
-    // приватную тоже в байты
+    // private half -> bytes
     signal_buffer *rawPrivateKey = nullptr;
     if (ec_private_key_serialize(&rawPrivateKey, ratchet_identity_key_pair_get_private(ownIdentity)) < 0)
     {
@@ -41,7 +41,7 @@ InMemoryIdentityStore::InMemoryIdentityStore(const ratchet_identity_key_pair *ow
     }
     SecretBufferPtr privateBuffer(rawPrivateKey, signal_buffer_bzero_free);
 
-    // копируем всё в поля для публичный и приватных байтов
+    // keep both copies
     m_ownPublicKey = copyBuffer(publicBuffer.get());
     m_ownPrivateKey = copyBuffer(privateBuffer.get());
     m_ownRegistrationId = ownRegistrationId;
@@ -69,17 +69,17 @@ signal_protocol_identity_key_store InMemoryIdentityStore::toSignalStore()
 
 int InMemoryIdentityStore::getIdentityKeyPair(signal_buffer **public_data, signal_buffer **private_data, void *user_data)
 {
-    // находим наш объект
+    // our object
     auto *self = static_cast<InMemoryIdentityStore*> (user_data);
 
-    // находим наш публичный буфер
+    // fresh buffer with the public key
     signal_buffer *publicBuffer = signal_buffer_create(self->m_ownPublicKey.data(), self->m_ownPublicKey.size());
     if (publicBuffer == nullptr)
     {
         return SG_ERR_NOMEM;
     }
     
-    // находим наш приватный буффер
+    // fresh buffer with the private key
     signal_buffer *privateBuffer = signal_buffer_create(self->m_ownPrivateKey.data(), self->m_ownPrivateKey.size());
     if (privateBuffer == nullptr)
     {
@@ -88,7 +88,7 @@ int InMemoryIdentityStore::getIdentityKeyPair(signal_buffer **public_data, signa
     }
 
 
-    // отдаём наши буферы сигналу
+    // libsignal owns the buffers from here
     *public_data = publicBuffer;
     *private_data = privateBuffer;
     return 0;
@@ -96,26 +96,26 @@ int InMemoryIdentityStore::getIdentityKeyPair(signal_buffer **public_data, signa
 
 int InMemoryIdentityStore::getLocalRegistrationId(void *user_data, uint32_t *registration_id)
 {
-    // записываем наш ИД по указателю
+    // write our registration id
     *registration_id = static_cast<InMemoryIdentityStore *>(user_data)->m_ownRegistrationId;
     return 0;
 }
 
 int InMemoryIdentityStore::saveIdentity(const signal_protocol_address *address, uint8_t *key_data, size_t key_len, void *user_data)
 {
-    // находим наш объект
+    // our object
     auto *self = static_cast<InMemoryIdentityStore *> (user_data);
 
     try
     {
-        // забываем нашего собеседника (удаляем его ключ публичный у себя в сессии)
+        // null key = forget this peer's identity
         if (key_data == nullptr)
         {
             self->m_trustedKeys.erase(toAddressKey(address));
             return 0;
         }
 
-        // запоминаем нашего собеседника (заменяем или запоминаем ключ у себя)
+        // otherwise remember (or replace) it
         else{
             self->m_trustedKeys[toAddressKey(address)] = Bytes(key_data, key_data + key_len);
             return 0;
@@ -131,14 +131,14 @@ int InMemoryIdentityStore::isTrustedIdentity(const signal_protocol_address *addr
 {
     auto *self = static_cast<InMemoryIdentityStore *> (user_data);
 
-    // есть ли ключ который был сохранён для этого адресса?
+    // have we seen a key for this address before?
     auto it = self->m_trustedKeys.find(toAddressKey(address));
 
-    // если не встречали и это наша первая встреча, то превентивно доверяем
+    // first contact: trust it (trust on first use)
     if (it == self->m_trustedKeys.end())
     {
         return 1;
     }
-    // если встречали - то доверяем, только если ключ тот же самый что и был при знакомстве
+    // seen before: only trust the same key
     return (it->second == Bytes(key_data, key_data + key_len)) ? 1 : 0;
 }

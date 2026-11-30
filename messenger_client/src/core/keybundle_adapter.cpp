@@ -9,59 +9,45 @@ namespace {
 
 std::string KeyBundleAdapter::encodePublicKey(const ec_public_key *key)
 {
-    // ---- Шаг 1. Без ключа -> CryptoException("encodePublicKey: key is null").
-    // ВПИШИ.
+    // No key, nothing to encode.
     if (!key)
     {
         throw CryptoException ("encodePublicKey: key is null");
     }
 
-    // ---- Шаг 2. Сериализация в 33 байта.
-    // ec_public_key_serialize(&куда, ключ) создаёт signal_buffer; результат < 0 — ошибка.
+    // Serialize to 33 bytes (0x05 type byte + 32-byte key).
     signal_buffer *raw = nullptr;
-    // ВПИШИ: если ec_public_key_serialize(&raw, key) < 0 — CryptoException("encodePublicKey: serialize failed");
     if (ec_public_key_serialize(&raw, key) < 0)
     {
         throw CryptoException("encodePublicKey: serialize failed");
     }
 
 
-    // ---- Шаг 3. Буфер — в обёртку (освободится сам).
-    // ВПИШИ: SignalBufferPtr buffer(raw, signal_buffer_free);
+    // signal_buffer frees itself through the wrapper.
     SignalBufferPtr buffer (raw, signal_buffer_free);
 
-    // ---- Шаг 4. Байты из буфера -> Bytes -> base64.
-    // Bytes(начало, начало + длина), где начало = signal_buffer_data(buffer.get()),
-    // длина = signal_buffer_len(buffer.get()).
-    // ВПИШИ: return CryptoUtils::base64Encode(...);
+    // Buffer -> Bytes -> base64.
     return CryptoUtils::base64Encode(Bytes(signal_buffer_data(buffer.get()), signal_buffer_data(buffer.get()) + signal_buffer_len(buffer.get())));
 
 }
 
 SignalPtr<ec_public_key> KeyBundleAdapter::decodePublicKey(const std::string &base64, signal_context *context)
 {
-    // ---- Шаг 1. base64 -> байты (бросит исключение на плохой строке).
-    // ВПИШИ: const Bytes bytes = ...;
+    // base64 -> bytes (throws on a broken string).
     const Bytes bytes = CryptoUtils::base64Decode(base64);
 
-    // ---- Шаг 2. Байты -> ключ. curve_decode_point сама проверит 33 байта и тип 0x05 (теория 1.5).
-    // curve_decode_point(&куда, данные, длина, контекст); результат < 0 — ошибка.
+    // Bytes -> key. curve_decode_point checks the length and the 0x05 type byte for us.
     ec_public_key *raw = nullptr;
-    // ВПИШИ: если < 0 — CryptoException("decodePublicKey: invalid public key");
     if(curve_decode_point(&raw, bytes.data(), bytes.size(), context ) < 0)
     {
         throw CryptoException("decodePublicKey: invalid public key");
     }
-    // ---- Шаг 3. В обёртку и вернуть.
-    // ВПИШИ.
     return SignalPtr<ec_public_key>(raw, SignalUnref());
 }
 
 RegisterKeysPayload KeyBundleAdapter::toRegisterPayload(const GeneratedIdentity &identity)
 {
-    // ---- Шаг 1. Без ключа личности или signed prekey -> CryptoException("toRegisterPayload: identity is incomplete").
-    // Подсказка: SignalPtr можно проверять как bool: if (!identity.identityKeyPair || ...)
-    // ВПИШИ.
+    // Both the identity key and the signed prekey are required.
     if (!identity.identityKeyPair || !identity.signedPreKey)
     {
         throw CryptoException("toRegisterPayload: identity is incomplete");
@@ -69,42 +55,29 @@ RegisterKeysPayload KeyBundleAdapter::toRegisterPayload(const GeneratedIdentity 
 
     RegisterKeysPayload payload;
 
-    // ---- Шаг 2. Ключ личности: ПУБЛИЧНАЯ часть пары.
-    // ratchet_identity_key_pair_get_public(identity.identityKeyPair.get()) -> encodePublicKey.
-    // ВПИШИ: payload.identityKeyPublic = ...;
+    // Identity key: only the public half goes to the server.
     payload.identityKeyPublic = encodePublicKey(ratchet_identity_key_pair_get_public(identity.identityKeyPair.get()));
     
-    // ---- Шаг 3. Registration ID — просто копия числа.
-    // ВПИШИ.
+    // Registration id is just copied.
     payload.registrationId = identity.registrationId;
 
-    // ---- Шаг 4. Signed prekey: id, публичный ключ, подпись.
+    // Signed prekey: id, public key and signature.
     const session_signed_pre_key *signedPreKey = identity.signedPreKey.get();
-    // ВПИШИ: payload.signedPreKey.keyId = session_signed_pre_key_get_id(signedPreKey);
-    // ВПИШИ: payload.signedPreKey.publicKey = encodePublicKey(
-    //            ec_key_pair_get_public(session_signed_pre_key_get_key_pair(signedPreKey)));
 
 
     payload.signedPreKey.keyId = session_signed_pre_key_get_id(signedPreKey);
     payload.signedPreKey.publicKey = encodePublicKey(ec_key_pair_get_public(session_signed_pre_key_get_key_pair(signedPreKey)));
 
-    // Подпись — это просто байты (64 штуки), не ключ: кодируем напрямую через base64Encode.
-    // Указатель — session_signed_pre_key_get_signature, длина — session_signed_pre_key_get_signature_len.
-    // ВПИШИ: const uint8_t *signature = ...;
-    // ВПИШИ: payload.signedPreKey.signature = CryptoUtils::base64Encode(Bytes(signature, signature + <длина>));
+    // The signature is plain bytes (64 of them), not a key, so it goes straight to base64.
     const uint8_t *signature = session_signed_pre_key_get_signature(signedPreKey);
     payload.signedPreKey.signature = CryptoUtils::base64Encode(Bytes(signature, signature + session_signed_pre_key_get_signature_len(signedPreKey)));
     
-    // ---- Шаг 5. Одноразовые prekeys.
-    // ВПИШИ: payload.oneTimePreKeys.reserve(<сколько их в identity>);
+    // One-time prekeys.
     payload.oneTimePreKeys.reserve(identity.oneTimePreKeys.size());
 
     for (const auto &preKey : identity.oneTimePreKeys)
     {
         OneTimePreKeyPayload item;
-        // ВПИШИ: item.keyId = session_pre_key_get_id(preKey.get());
-        // ВПИШИ: item.publicKey = encodePublicKey(ec_key_pair_get_public(session_pre_key_get_key_pair(preKey.get())));
-        // ВПИШИ: положить item в payload.oneTimePreKeys.
         item.keyId = session_pre_key_get_id(preKey.get());
         item.publicKey = encodePublicKey(ec_key_pair_get_public(session_pre_key_get_key_pair(preKey.get())));
         payload.oneTimePreKeys.push_back(item);
@@ -116,44 +89,30 @@ RegisterKeysPayload KeyBundleAdapter::toRegisterPayload(const GeneratedIdentity 
 SignalPtr<session_pre_key_bundle> KeyBundleAdapter::toSessionPreKeyBundle(
     const PreKeyBundlePayload &payload, signal_context *context)
 {
-    // ---- Шаг 1. Без контекста -> CryptoException("toSessionPreKeyBundle: context is null").
-    // ВПИШИ.
     if (!context)
     {
         throw CryptoException("toSessionPreKeyBundle: context is null");
     }
-    // ---- Шаг 2. Декодируем обязательные части. Любая ошибка -> исключение из decodePublicKey/base64Decode.
-    // ВПИШИ: SignalPtr<ec_public_key> identityKey = decodePublicKey(payload.identityKey, context);
-    // ВПИШИ: SignalPtr<ec_public_key> signedPreKey = decodePublicKey(<публичный ключ signed prekey>, context);
-    // ВПИШИ: const Bytes signature = CryptoUtils::base64Decode(<подпись signed prekey>);
+    // Decode the required parts. Any bad field throws from decodePublicKey/base64Decode.
     SignalPtr<ec_public_key> identityKey = decodePublicKey(payload.identityKey, context);
     SignalPtr<ec_public_key> signedPreKey = decodePublicKey(payload.signedPreKey.publicKey, context);
     const Bytes signature = CryptoUtils::base64Decode(payload.signedPreKey.signature);
 
-    // ---- Шаг 3. Одноразовый ключ — только если он есть (теория 1.7).
-    // Если нет: указатель остаётся пустым, id = 0 — так библиотека понимает «без одноразового ключа».
+    // The one-time prekey is optional: the server may have run out of them.
+    // Without it the pointer stays empty and the id is 0 - that's how libsignal knows.
     SignalPtr<ec_public_key> oneTimePreKey;
     uint32_t oneTimePreKeyId = 0;
 
 
-    // ВПИШИ: if (payload.oneTimePreKey) { oneTimePreKey = decodePublicKey(...->publicKey, context);
-    //                                    oneTimePreKeyId = ...->keyId; }
 
     if (payload.oneTimePreKey)
     {
         oneTimePreKey = decodePublicKey(payload.oneTimePreKey ->publicKey, context);
         oneTimePreKeyId = payload.oneTimePreKey->keyId;
     }
-    // ---- Шаг 4. Собираем пакет. Параметры session_pre_key_bundle_create по порядку:
-    //   &куда, registration_id, device_id,
-    //   pre_key_id, pre_key_public (одноразовый; .get() — может быть nullptr),
-    //   signed_pre_key_id, signed_pre_key_public,
-    //   signature.data(), signature.size(),
-    //   identity_key.
-    // Ключи передаём через .get(): пакет сам «запишется» на них (теория 1.8).
+    // Build the bundle. libsignal takes its own references to the keys,
+    // so our wrappers can release theirs normally.
     session_pre_key_bundle *raw = nullptr;
-    // ВПИШИ: если session_pre_key_bundle_create(...) < 0 —
-    //        CryptoException("toSessionPreKeyBundle: session_pre_key_bundle_create failed");
 
     if (session_pre_key_bundle_create(&raw, payload.registrationId, payload.deviceId, oneTimePreKeyId, oneTimePreKey.get(),
                                       payload.signedPreKey.keyId, signedPreKey.get(),
@@ -162,7 +121,5 @@ SignalPtr<session_pre_key_bundle> KeyBundleAdapter::toSessionPreKeyBundle(
     {
         throw CryptoException("toSessionPreKeyBundle: session_pre_key_bundle_create failed");
     }
-    // ---- Шаг 5. В обёртку и вернуть.
-    // ВПИШИ.
     return SignalPtr<session_pre_key_bundle>(raw, SignalUnref());
 }

@@ -11,7 +11,7 @@ struct EncryptedMessage
     Bytes body;
 };
 
-// шифрование и расшифровка
+// encrypt / decrypt messages for one user
 class MessageCipher
 {
 public:

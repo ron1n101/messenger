@@ -4,14 +4,14 @@
 
 ProtocolStoreContext::ProtocolStoreContext(signal_context *context, InMemorySessionStore &sessions, InMemoryIdentityStore &identities, InMemoryPreKeyStore *preKeys)
 {
-    // проверка, без общего контекста - мы ничего не создаём
+    // nothing to do without the global libsignal context
     if (context == nullptr)
     {
         throw CryptoException ("ProtocolStoreContext: context is null");
     }
 
 
-    // создаём пустой контекст хранилищ
+    // empty store context
 
     signal_protocol_store_context *raw = nullptr;
     int result = signal_protocol_store_context_create (&raw, context);
@@ -20,11 +20,11 @@ ProtocolStoreContext::ProtocolStoreContext(signal_context *context, InMemorySess
         throw SignalException ("signal_protocol_store_context_create failed", result);
     }
 
-    // создаём временную обёртку
+    // temporary owner until everything is registered
     std::unique_ptr <signal_protocol_store_context, decltype(&signal_protocol_store_context_destroy)> guard(raw, signal_protocol_store_context_destroy);
 
 
-    // регистрируем хранилище сессий
+    // session store
     const signal_protocol_session_store sessionStore = sessions.toSignalStore();
     result = signal_protocol_store_context_set_session_store(guard.get(), &sessionStore);
     if (result < 0)
@@ -32,7 +32,7 @@ ProtocolStoreContext::ProtocolStoreContext(signal_context *context, InMemorySess
         throw SignalException("set_session_store failed", result);
     }
 
-    // регистрируем хранилище ключей личностей
+    // identity key store
     const signal_protocol_identity_key_store identityKeyStore = identities.toSignalStore();
     result = signal_protocol_store_context_set_identity_key_store(guard.get(), &identityKeyStore);
     if (result < 0)
@@ -40,7 +40,7 @@ ProtocolStoreContext::ProtocolStoreContext(signal_context *context, InMemorySess
         throw SignalException("signal_protocol_store_context_set_identity_key_store failed", result);
     }
     
-    // если прекейс не равен нуллптр, то регистрируем оба хранилища с прекейс
+    // prekey stores are optional (some tests don't need them)
     if (preKeys != nullptr)
     {
         // #1
@@ -61,7 +61,7 @@ ProtocolStoreContext::ProtocolStoreContext(signal_context *context, InMemorySess
     }
 
     
-    // если всё ок, то забираем контекст из временной обёртки
+    // all good - take it out of the temporary owner
     m_storeContext = guard.release();
 }
 
@@ -72,10 +72,10 @@ ProtocolStoreContext::~ProtocolStoreContext()
 
 bool ProtocolStoreContext::hasSession (const std::string &contactName, int deviceId) const
 {
-    // собираем адрес собеседника
+    // peer address
     signal_protocol_address address{};
 
-    // заполняем три поля: имя, длина имени, и девайсИд
+    // name, name length and device id
     address.name = contactName.c_str();
     address.name_len = contactName.size();
     address.device_id = deviceId;
@@ -95,14 +95,14 @@ void ProtocolStoreContext::savePreKeys(const GeneratedIdentity &identity)
         throw CryptoException ("savePreKeys: identity is incomplete");
     }
     
-    // сохраняем signedPreKey
+    // signed prekey
     int result = signal_protocol_signed_pre_key_store_key(m_storeContext, identity.signedPreKey.get());
     if (result < 0)
     {
         throw SignalException ("signal_protocol_signed_pre_key_store_key failed", result);
     }
 
-    // для oneTimePreKey
+    // one-time prekeys
     for (const auto &preKey : identity.oneTimePreKeys)
     {
         int result = signal_protocol_pre_key_store_key(m_storeContext, preKey.get());

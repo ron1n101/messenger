@@ -7,7 +7,7 @@
 #include "ratchet.h"
 
 
-// стор ключей личности в памяти
+// identity key store, in memory
 
 class InMemoryIdentityStore
 {
@@ -16,10 +16,10 @@ public:
     InMemoryIdentityStore(const ratchet_identity_key_pair *ownIdentity, uint32_t ownRegistrationId );
     ~InMemoryIdentityStore();
 
-    // запрет на копирование
+    // not copyable
     InMemoryIdentityStore (const InMemoryIdentityStore &) = delete;
 
-    // запрет оператора присваивания копированием (= delete)
+    // not copy-assignable either
     InMemoryIdentityStore &operator = (const InMemoryIdentityStore &) = delete;
 
     signal_protocol_identity_key_store toSignalStore();
@@ -34,6 +34,6 @@ private:
     Bytes m_ownPublicKey;
     Bytes m_ownPrivateKey;
     uint32_t m_ownRegistrationId;
-    // хранилище для трастед кей.
+    // identity keys of peers we trust
     std::map<AddressKey, Bytes> m_trustedKeys;
 };

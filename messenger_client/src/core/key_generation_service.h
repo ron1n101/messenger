@@ -16,21 +16,21 @@ struct GeneratedIdentity
 
 };
 
-// генерим протокольные ключи
+// Generates all the protocol keys a new user needs.
 class KeyGenerationService
 {
 public:
     static constexpr uint32_t kMaxPreKeyId = 0xFFFFFE;
     
-    // создаём keyGenerationService (у которого контекст должен браться глобально из библиотеки)
+    // needs the global libsignal context
     explicit KeyGenerationService(signal_context *context);
     SignalPtr<ratchet_identity_key_pair> generateIdentityKeyPair();
 
 
-    // обозначаем максимальное количество ID (от 1 до 16384)
+    // random registration id (1..16380)
     uint32_t generateRegistrationId();
 
-    // подписываем новый prekey ключом личности identityKeyPair
+    // signs a new prekey with our identity key
     SignalPtr<session_signed_pre_key> generateSignedPreKey(
         const ratchet_identity_key_pair *generateIdentityKeyPair, uint32_t signedPreKeyId
     );

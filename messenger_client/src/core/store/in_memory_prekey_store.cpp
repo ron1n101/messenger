@@ -3,14 +3,14 @@
 #include <new>
 
 
-// деструктор
+// destructor
 InMemoryPreKeyStore::~InMemoryPreKeyStore()
 {
     wipeAll(m_preKeys);
     wipeAll(m_signedPreKey);
 }
 
-// проходимся по всему словарю и затераем каждое значение
+// wipe every stored key
 
 void InMemoryPreKeyStore::wipeAll(std::map<uint32_t, Bytes> &keys)
 {
@@ -21,7 +21,7 @@ void InMemoryPreKeyStore::wipeAll(std::map<uint32_t, Bytes> &keys)
 }
 
 
-// назначение для prekeys
+// callbacks for one-time prekeys
 signal_protocol_pre_key_store InMemoryPreKeyStore::toPreKeyStore()
 {
     signal_protocol_pre_key_store store {};
@@ -34,7 +34,7 @@ signal_protocol_pre_key_store InMemoryPreKeyStore::toPreKeyStore()
     return store;
 }
 
-// назначение для signed_prekeys
+// callbacks for signed prekeys
 signal_protocol_signed_pre_key_store InMemoryPreKeyStore::toSignedPreKeyStore()
 {
     signal_protocol_signed_pre_key_store store {};
@@ -47,26 +47,26 @@ signal_protocol_signed_pre_key_store InMemoryPreKeyStore::toSignedPreKeyStore()
     return store;
 }
 
-// помощники
+// helpers
 int InMemoryPreKeyStore::loadFrom(std::map<uint32_t, Bytes> &keys, signal_buffer **record, uint32_t id)
 {
-    // находим запись по номеру
+    // look up by id
     auto it = keys.find(id);
 
-    // если не нашли - выдаём исключение из библиотеки сигнала
+    // not found -> SG_ERR_INVALID_KEY_ID, that's what libsignal expects here
     if( it == keys.end())
     {
         return SG_ERR_INVALID_KEY_ID;
     }
 
-    // если нашли, то создаём новый буффер и кидаём туда то что нашли
+    // found: hand out a fresh copy
     signal_buffer *buffer = signal_buffer_create(it->second.data(), it->second.size());
     if (buffer == nullptr)
     {
         return SG_ERR_NOMEM;
     }
 
-    // и отдаём буффер и возращаем сигналовский сигнал success
+    // libsignal owns the buffer now
     *record = buffer;
     return SG_SUCCESS;
 }
@@ -75,13 +75,13 @@ int InMemoryPreKeyStore::storeInto(std::map <uint32_t, Bytes> &keys, uint32_t id
 {
     try
     {
-    // если под каким то номер создаётся дубликат, мы его перезаписываем (затираем старое перед записыванием)
+    // same id again: wipe the old record before overwriting it
         auto it  = keys.find(id);
         if (it != keys.end())
         {
             CryptoUtils::secureZero(it->second);
         }
-    // и кладём эту копию в стор
+    // store our own copy
         keys[id] = Bytes(record, record + record_len);
         return SG_SUCCESS;
     }
@@ -106,7 +106,7 @@ int InMemoryPreKeyStore::removeFrom(std::map <uint32_t, Bytes> &keys, uint32_t i
 
 
 
-// коллбэки чтобы достать из user_data и вызвать помощника с нужным словарём
+// callbacks: get the object from user_data and call the helper with the right map
 int InMemoryPreKeyStore::loadPreKey (signal_buffer **record, uint32_t pre_key_id, void *user_data)
 {
     return loadFrom(static_cast<InMemoryPreKeyStore *> (user_data)->m_preKeys, record, pre_key_id);
