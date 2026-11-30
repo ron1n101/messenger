@@ -29,37 +29,36 @@ from app.db.session import get_db
 from app.db.models import User
 
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")     # need to change (for test)
-async def get_current_user(token: str = Depends(oauth2_scheme), 
-                           db: AsyncSession = Depends(get_db)) -> User:
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 
-    credential_exception = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
-                                         detail="Could not validate credentials",
-                                         headers={"WWW-Authenticate" : "Bearer"})
 
+async def user_from_access_token(token: str, db: AsyncSession) -> User | None:
+    """User for an access token, or None if the token is bad, expired or the wrong type.
+Used both for HTTP (get_current_user) and for the WebSocket, which has no Authorization header."""
     try:
         payload = decode_token(token)
     except ValueError:
-        raise credential_exception
+        return None
 
     if payload.get("type") != "access":
-        raise credential_exception
+        return None
 
-    user_id = payload.get("sub")
-
-    if user_id is None:
-        raise credential_exception
     try:
-        user_uuid = UUID(user_id)
+        user_uuid = UUID(str(payload.get("sub")))
     except (ValueError, TypeError):
-        raise credential_exception
-
+        return None
 
     result = await db.execute(select(User).where(User.id == user_uuid))
-    user = result.scalar_one_or_none()
+    return result.scalar_one_or_none()
+
+
+async def get_current_user(token: str = Depends(oauth2_scheme),
+                           db: AsyncSession = Depends(get_db)) -> User:
+    user = await user_from_access_token(token, db)
     if user is None:
-        raise credential_exception
-    
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="Could not validate credentials",
+                            headers={"WWW-Authenticate": "Bearer"})
     return user
 
 
@@ -86,7 +85,7 @@ def create_refresh_token(user_id: str | UUID) -> str:
 
 def decode_token(token: str) -> dict:
     try:
-        return jwt.decode(token, settings.jwt_secret, algorithms=settings.jwt_algorithm)
+        return jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
     except JWTError as e:
         raise ValueError(f"Invalid token: {e}")
 

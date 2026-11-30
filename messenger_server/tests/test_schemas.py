@@ -1,44 +1,34 @@
 import pytest
 from pydantic import ValidationError
+
 from app.schemas.user import RegisterRequest
+from tests.helpers import register_payload
+
 
 def test_register_request_valid():
-    payload = RegisterRequest(
-        username="alice",
-        password="1234hashhas",
-        identity_key_public="fakeidentitypubkey==",
-        registration_id=12345,
-        signed_prekey_public="fakesignedprekey_public==",
-        signed_prekey_signature="signedprekeysignature==",
-        one_time_prekeys=["key1", "key2", "key3"],
-    )
+    payload = RegisterRequest(**register_payload("alice"))
     assert payload.username == "alice"
+    assert payload.signed_prekey.key_id == 1
+    assert [key.key_id for key in payload.one_time_prekeys] == [1, 2, 3]
 
 
 def test_register_request_username_tooshort():
     with pytest.raises(ValidationError):
-        RegisterRequest(
-            username="al",
-            password="1234hashhas",
-            identity_key_public="fakeidentitypubkey==",
-            registration_id=12345,
-            signed_prekey_public="fakesignedprekey_public==",
-            signed_prekey_signature="signedprekeysignature==",
-            one_time_prekeys=["key1", "key2", "key3"],
-    )
+        RegisterRequest(**register_payload("al"))
+
+
+def test_register_request_username_bad_characters():
+    with pytest.raises(ValidationError):
+        RegisterRequest(**register_payload("alice smith"))
+
 
 def test_register_request_password_tooshort():
     with pytest.raises(ValidationError):
-        RegisterRequest(
-            username="alice",
-            password="1234",
-            identity_key_public="fakeidentitypubkey==",
-            registration_id=12345,
-            signed_prekey_public="fakesignedprekey_public==",
-            signed_prekey_signature="signedprekeysignature==",
-            one_time_prekeys=["key1", "key2", "key3"],
-        )
-    
-        
-    
-    
+        RegisterRequest(**register_payload("alice", password="1234"))
+
+
+def test_register_request_requires_signed_prekey():
+    data = register_payload("alice")
+    del data["signed_prekey"]
+    with pytest.raises(ValidationError):
+        RegisterRequest(**data)

@@ -1,26 +1,41 @@
-from pydantic import BaseModel
-
-
-
 """
-PreKeyBundle - Generate all of the type keys for user. identitykey, signedprekey, signature for prekey, onetimeprekey
-KeyBundleUpload - needs for to future communication with another users. signedprekey_public, signature for signedPreKey and OneTimePrekey
-OneTimePreKeysUpload - we are generated 100 onetimeprekeys. he stored on user deivices. and one of this expired, 
-old key - permament deleted and another one new key take from queue.
+Key schemas. Same format the client produces (KeyBundleAdapter):
+every key and signature is a base64 string, every prekey has an id (key_id).
 """
 
+from uuid import UUID
 
-class PreKeyBundleResponse (BaseModel):
-    identity_Key: str
-    signed_prekey: str
-    signed_prekey_signature: str
-    one_time_prekey: str | None = None
+from pydantic import BaseModel, Field
+
+
+class SignedPreKeyPayload(BaseModel):
+    key_id: int = Field(ge=0)
+    public_key: str = Field(min_length=1, max_length=255)
+    signature: str = Field(min_length=1, max_length=255)
+
+
+class OneTimePreKeyPayload(BaseModel):
+    key_id: int = Field(ge=0)
+    public_key: str = Field(min_length=1, max_length=255)
+
+
+class PreKeyBundleResponse(BaseModel):
+    """A peer's bundle for X3DH (server -> client)."""
+    user_id: UUID
+    username: str
     registration_id: int
+    device_id: int = 1
+    identity_key: str
+    signed_prekey: SignedPreKeyPayload
+    # None when the peer has run out of one-time prekeys.
+    one_time_prekey: OneTimePreKeyPayload | None = None
 
-class KeyBundleUpload(BaseModel):
-    signed_prekey_public: str
-    signed_prekey_signature: str
-    one_time_prekeys: list[str]
 
 class OneTimePreKeysUpload(BaseModel):
-    one_time_prekeys: list[str]
+    """Uploading fresh one-time prekeys once the old ones are used up."""
+    one_time_prekeys: list[OneTimePreKeyPayload] = Field(min_length=1, max_length=500)
+
+
+class PreKeyCountResponse(BaseModel):
+    """How many unused one-time prekeys are left on the server."""
+    count: int

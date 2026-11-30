@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import String, Integer, Boolean, DateTime, ForeignKey, LargeBinary, func
+from sqlalchemy import BigInteger, String, Integer, Boolean, DateTime, ForeignKey, LargeBinary, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID
 from app.db.session import Base
@@ -35,6 +35,8 @@ class SignedPreKey(Base):
 
 class OneTimePreKey(Base):
     __tablename__ = "one_time_prekeys"
+    # A user can't have two one-time prekeys with the same id.
+    __table_args__ = (UniqueConstraint("user_id", "key_id", name="uq_one_time_prekey_user_key"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
@@ -50,6 +52,11 @@ class QueuedMessage(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     sender_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     recipient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    # Sequence number, so messages are delivered strictly in the order they were sent.
+# (SQLite stores created_at with one-second precision, so it can't be used for ordering.)
+    sequence: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    # libsignal message type: 3 = the first one (PreKeySignalMessage), 2 = a normal one (SignalMessage).
+    message_type: Mapped[int] = mapped_column(Integer, nullable=False)
     ciphertext_blob: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     delivered: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
