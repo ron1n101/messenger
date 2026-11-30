@@ -25,3 +25,13 @@ target_link_libraries(crypto_tests PRIVATE crypto_core)
 
 include(${CMAKE_SOURCE_DIR}/third_party/Catch.cmake)
 catch_discover_tests(crypto_tests)
+
+# Tests for the client/server JSON format (only built when Qt is found).
+if (TARGET messenger_net)
+    add_executable(net_tests
+        ${CMAKE_SOURCE_DIR}/third_party/catch_amalgamated.cpp
+        test_json_codec.cpp)
+    target_include_directories(net_tests PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
+    target_link_libraries(net_tests PRIVATE messenger_net)
+    catch_discover_tests(net_tests)
+endif()
