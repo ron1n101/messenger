@@ -56,7 +56,7 @@ target_link_libraries(crypto_core PUBLIC OpenSSL::Crypto signal-protocol-c)
 # Without Qt only the crypto core and its tests get built.
 find_package(Qt6 6.4 QUIET COMPONENTS Core Network WebSockets Widgets)
 if (Qt6_FOUND)
-    message(STATUS "Qt ${Qt6_VERSION} found: building messenger_net, messenger_cli, messenger_gui_lib and net_tests")
+    message(STATUS "Qt ${Qt6_VERSION} found: building messenger_net, messenger_cli, messenger_gui and net_tests")
     add_library(messenger_net
         src/app/i18n.cpp
         src/app/i18n.h
@@ -88,14 +88,23 @@ if (Qt6_FOUND)
         src/gui/widgets.h
         src/gui/ascii_statue.cpp
         src/gui/ascii_statue.h
+        src/gui/chat_widgets.cpp
+        src/gui/chat_widgets.h
+        src/gui/overlays.cpp
+        src/gui/overlays.h
         src/gui/login_window.cpp
         src/gui/login_window.h
+        src/gui/chat_window.cpp
+        src/gui/chat_window.h
         src/gui/resources/gui.qrc
     )
     set_target_properties(messenger_gui_lib PROPERTIES AUTOMOC ON AUTORCC ON)
     target_link_libraries(messenger_gui_lib PUBLIC messenger_net Qt6::Widgets)
+
+    add_executable(messenger_gui src/gui/main.cpp)
+    target_link_libraries(messenger_gui PRIVATE messenger_gui_lib)
 else()
-    message(STATUS "Qt6 (Core, Network, WebSockets, Widgets) not found: messenger_cli and the GUI are not built")
+    message(STATUS "Qt6 (Core, Network, WebSockets, Widgets) not found: messenger_cli and messenger_gui are not built")
 endif()
 
 enable_testing()

@@ -1,0 +1,973 @@
+#include "gui/chat_window.h"
+#include "app/i18n.h"
+#include "gui/chat_widgets.h"
+#include "gui/overlays.h"
+#include "gui/theme.h"
+#include "gui/widgets.h"
+#include <QFile>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QRadialGradient>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QStackedWidget>
+#include <QTextStream>
+#include <QVBoxLayout>
+#include <algorithm>
+
+namespace {
+    QLabel *label(const QString &text, const QFont &font, const QColor &color, QWidget *parent, bool wrap = false)
+    {
+        auto *result = new QLabel(text, parent);
+        result->setFont(font);
+        result->setWordWrap(wrap);
+        QPalette palette = result->palette();
+        palette.setColor(QPalette::WindowText, color);
+        result->setPalette(palette);
+        return result;
+    }
+
+    QColor alpha(const QColor &color, int value)
+    {
+        QColor result = color;
+        result.setAlpha(value);
+        return result;
+    }
+
+    QFrame *divider(QWidget *parent)
+    {
+        auto *line = new QFrame(parent);
+        line->setFixedHeight(1);
+        line->setStyleSheet(QStringLiteral("background: rgba(0,0,0,0.08); border: none;"));
+        return line;
+    }
+
+    QScrollArea *transparentScroll(QWidget *parent)
+    {
+        auto *scroll = new QScrollArea(parent);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll->setStyleSheet(QStringLiteral(
+            "QScrollArea { background: transparent; } QScrollArea > QWidget > QWidget { background: transparent; }"
+            "QScrollBar:vertical { width: 8px; background: transparent; margin: 4px 0; }"
+            "QScrollBar::handle:vertical { background: rgba(11,11,11,0.18); border-radius: 4px; min-height: 30px; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }"));
+        return scroll;
+    }
+
+    // Left menu item marked "To be soon…" (contacts, folders, settings).
+    QWidget *soonNavItem(const QString &icon, QWidget *parent)
+    {
+        auto *item = new QWidget(parent);
+        item->setToolTip(I18n::t("Цього розділу ще немає: його заплановано після MVP", "Not there yet: planned after the MVP"));
+        auto *layout = new QVBoxLayout(item);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(2);
+        auto *iconWidget = new IconWidget(icon, 22, alpha(Theme::ink, 128), 1.6, item);
+        auto *iconBox = new QWidget(item);
+        iconBox->setFixedSize(44, 40);
+        iconWidget->setParent(iconBox);
+        iconWidget->move(11, 9);
+        auto *text = label(QStringLiteral("To be\nsoon…"), Theme::mono(8), alpha(Theme::muted, 140), item);
+        text->setAlignment(Qt::AlignCenter);
+        layout->addWidget(iconBox, 0, Qt::AlignHCenter);
+        layout->addWidget(text, 0, Qt::AlignHCenter);
+        return item;
+    }
+
+    // Right column row marked "To be soon…".
+    QWidget *soonRow(const QString &text, QWidget *parent)
+    {
+        auto *row = new QWidget(parent);
+        auto *layout = new QHBoxLayout(row);
+        layout->setContentsMargins(4, 0, 0, 0);
+        layout->setSpacing(8);
+        layout->addWidget(label(text, Theme::sans(13), QColor(0x2a, 0x2a, 0x2e), row, true), 1);
+        layout->addWidget(new SoonTag(QStringLiteral("To be soon…"), row));
+        return row;
+    }
+
+    // Clickable avatar (our own avatar in the left menu opens "About").
+    class ClickableAvatar : public Avatar
+    {
+    public:
+        ClickableAvatar(int size, std::function<void()> onClick, QWidget *parent)
+            : Avatar(size, parent), m_onClick(std::move(onClick))
+        {
+            setCursor(Qt::PointingHandCursor);
+        }
+
+    protected:
+        void mouseReleaseEvent(QMouseEvent *event) override
+        {
+            if (event->button() == Qt::LeftButton && rect().contains(event->position().toPoint()))
+            {
+                m_onClick();
+            }
+        }
+
+    private:
+        std::function<void()> m_onClick;
+    };
+
+    // ASCII picture for the empty state (11px font, 11px line height, like the mockup).
+    class AsciiPicture : public QWidget
+    {
+    public:
+        explicit AsciiPicture(QWidget *parent) : QWidget(parent)
+        {
+            QFile file(":/art/empty_art.txt");
+            if (file.open(QIODevice::ReadOnly | QIODevice::Text))
+            {
+                m_lines = QTextStream(&file).readAll().split('\n');
+            }
+            while (!m_lines.isEmpty() && m_lines.last().trimmed().isEmpty())
+            {
+                m_lines.removeLast();
+            }
+            int columns = 0;
+            for (const QString &line : m_lines) columns = qMax(columns, static_cast<int>(line.size()));
+            const qreal charWidth = QFontMetricsF(Theme::mono(11)).horizontalAdvance(QLatin1Char('#'));
+            setFixedSize(static_cast<int>(columns * charWidth) + 2, static_cast<int>(m_lines.size()) * 11 + 2);
+        }
+
+    protected:
+        void paintEvent(QPaintEvent *) override
+        {
+            QPainter painter(this);
+            painter.setFont(Theme::mono(11));
+            painter.setPen(Theme::ink);
+            for (int i = 0; i < m_lines.size(); ++i)
+            {
+                painter.drawText(QPointF(0, (i + 1) * 11 - 2), m_lines.at(i));
+            }
+        }
+
+    private:
+        QStringList m_lines;
+    };
+}
+
+ChatWindow::ChatWindow(ChatEngine *engine, QWidget *parent) : QWidget(parent), m_engine(engine)
+{
+    m_engine->setParent(nullptr);
+    setWindowTitle(QStringLiteral("Tirelys — %1").arg(m_engine->username()));
+    setMinimumSize(1200, 700);
+
+    // The "glass" frame with four columns inside: menu, chat list, conversation, peer info.
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(32, 32, 32, 32);
+    auto *frame = new Panel(40, QColor(255, 255, 255, 89), QColor(255, 255, 255, 217), this);
+    outer->addWidget(frame);
+    auto *columns = new QHBoxLayout(frame);
+    columns->setContentsMargins(16, 16, 16, 16);
+    columns->setSpacing(16);
+    columns->addWidget(buildNav());
+    columns->addWidget(buildList());
+
+    auto *main = new Panel(28, QColor(255, 255, 255, 153), Qt::white, frame);
+    auto *mainLayout = new QVBoxLayout(main);
+    mainLayout->setContentsMargins(1, 1, 1, 1);
+    m_center = new QStackedWidget(main);
+    m_emptyState = buildEmptyState();
+    m_chatView = buildChatView();
+    m_center->addWidget(m_emptyState);
+    m_center->addWidget(m_chatView);
+    mainLayout->addWidget(m_center);
+    columns->addWidget(main, 1);
+    columns->addWidget(buildAside());
+    m_aside->hide();
+
+    // Engine signals.
+    ChatEngine *e = m_engine.get();
+    connect(e, &ChatEngine::messageReceived, this, &ChatWindow::onReceived);
+    connect(e, &ChatEngine::messageRejected, this, &ChatWindow::onRejected);
+    connect(e, &ChatEngine::outgoingChanged, this, &ChatWindow::onOutgoing);
+    connect(e, &ChatEngine::sessionSetup, this, &ChatWindow::onSessionSetup);
+    connect(e, &ChatEngine::sessionEstablished, this, [this](const QString &peer) {
+        if (peer == m_current) updateAside();
+    });
+    connect(e, &ChatEngine::connectionChanged, this, &ChatWindow::onConnection);
+    connect(e, &ChatEngine::logLine, this, [this](const QString &tag, const QString &text) {
+        appendLog(QDateTime::currentDateTime(), tag, text);
+    });
+    for (const ChatEngine::LogEntry &entry : m_engine->logHistory())
+    {
+        appendLog(entry.time, entry.tag, entry.text);
+    }
+
+    m_countdown.setInterval(1000);
+    connect(&m_countdown, &QTimer::timeout, this, [this]() {
+        if (m_retryIn > 0) --m_retryIn;
+        updateOffline();
+    });
+
+    refreshList();
+}
+
+ChatWindow::~ChatWindow() = default;
+
+// ------------------------------------------------------------------ building the UI
+
+QWidget *ChatWindow::buildNav()
+{
+    auto *nav = new Panel(28, QColor(255, 255, 255, 179), Qt::white, this);
+    nav->setFixedWidth(84);
+    nav->setAccessibleName(I18n::t("Основна навігація", "Main navigation"));
+    auto *layout = new QVBoxLayout(nav);
+    layout->setContentsMargins(0, 20, 0, 20);
+    layout->setSpacing(10);
+    layout->setAlignment(Qt::AlignHCenter);
+
+    auto *chats = new IconButton(QStringLiteral("chat"), 56, true, nav);
+    chats->setToolTip(I18n::t("Чати", "Chats"));
+    layout->addWidget(chats, 0, Qt::AlignHCenter);
+    layout->addWidget(soonNavItem(QStringLiteral("users"), nav), 0, Qt::AlignHCenter);
+    layout->addWidget(soonNavItem(QStringLiteral("folder"), nav), 0, Qt::AlignHCenter);
+    layout->addStretch();
+    layout->addWidget(soonNavItem(QStringLiteral("sliders"), nav), 0, Qt::AlignHCenter);
+
+    auto *me = new ClickableAvatar(44, [this]() { showAbout(); }, nav);
+    me->setName(m_engine->username(), I18n::t("ВИ", "ME"));
+    me->setColors(Theme::ink, Qt::white);
+    me->setToolTip(I18n::t("Ви: %1 · Про програму", "You: %1 · About").arg(m_engine->username()));
+    layout->addSpacing(6);
+    layout->addWidget(me, 0, Qt::AlignHCenter);
+    return nav;
+}
+
+QWidget *ChatWindow::buildList()
+{
+    auto *section = new Panel(28, QColor(255, 255, 255, 153), Qt::white, this);
+    section->setFixedWidth(300);
+    auto *layout = new QVBoxLayout(section);
+    layout->setContentsMargins(16, 28, 16, 16);
+    layout->setSpacing(18);
+
+    auto *header = new QHBoxLayout();
+    header->setContentsMargins(8, 0, 8, 0);
+    header->addWidget(label(I18n::t("Повідомлення", "Messages"), Theme::sans(28), Theme::ink, section));
+    header->addStretch();
+    auto *add = new IconButton(QStringLiteral("plus"), 44, true, section);
+    add->setToolTip(I18n::t("Новий чат", "New chat"));
+    header->addWidget(add);
+    layout->addLayout(header);
+    connect(add, &IconButton::clicked, this, &ChatWindow::showNewChat);
+
+    // Chat search: "To be soon…" in the mockup, but here it works (filters by name).
+    m_search = new PillLineEdit(I18n::t("Пошук", "Search"), false, section);
+    m_search->setFixedHeight(48);
+    m_search->setTextMargins(28, 0, 0, 0);
+    auto *searchIcon = new IconWidget(QStringLiteral("search"), 18, Theme::ink, 1.7, m_search);
+    searchIcon->move(18, 15);
+    layout->addWidget(m_search);
+    connect(m_search, &QLineEdit::textChanged, this, &ChatWindow::refreshList);
+
+    auto *filters = new QHBoxLayout();
+    filters->setContentsMargins(4, 0, 4, 0);
+    filters->setSpacing(8);
+    auto *all = label(I18n::t("Усі", "All"), Theme::sans(13, QFont::Medium), Qt::white, section);
+    all->setAlignment(Qt::AlignCenter);
+    all->setFixedSize(58, 36);
+    all->setStyleSheet(QStringLiteral("background: #0b0b0b; border-radius: 18px;"));
+    filters->addWidget(all);
+    filters->addWidget(new SoonTag(I18n::t("Групи · To be soon…", "Groups · To be soon…"), section));
+    filters->addStretch();
+    layout->addLayout(filters);
+
+    auto *scroll = transparentScroll(section);
+    m_listHost = new QWidget(scroll);
+    m_listLayout = new QVBoxLayout(m_listHost);
+    m_listLayout->setContentsMargins(0, 0, 0, 0);
+    m_listLayout->setSpacing(4);
+    m_listLayout->addStretch();
+    scroll->setWidget(m_listHost);
+    layout->addWidget(scroll, 1);
+
+    m_listEmpty = label(I18n::t("Поки немає чатів.\nНатисніть «+» і знайдіть друга за ім'ям користувача.",
+                                "No chats yet.\nPress \"+\" and find a friend by username."),
+                        Theme::sans(13), Theme::muted, section, true);
+    m_listEmpty->setAlignment(Qt::AlignCenter);
+    m_listEmpty->setContentsMargins(12, 0, 12, 0);
+    layout->addWidget(m_listEmpty, 1);
+    return section;
+}
+
+QWidget *ChatWindow::buildEmptyState()
+{
+    auto *page = new QWidget(this);
+    auto *layout = new QVBoxLayout(page);
+    layout->setAlignment(Qt::AlignCenter);
+    layout->setSpacing(24);
+    layout->addStretch();
+    layout->addWidget(new AsciiPicture(page), 0, Qt::AlignHCenter);
+
+    auto *texts = new QVBoxLayout();
+    texts->setSpacing(8);
+    auto *title = label(I18n::t("Тут поки тихо", "It's quiet here"), Theme::sans(30), Theme::ink, page);
+    title->setAlignment(Qt::AlignCenter);
+    auto *text = label(I18n::t("Знайдіть друга за ім'ям користувача і почніть захищене листування.",
+                               "Find a friend by username and start an encrypted conversation."),
+                       Theme::sans(15), Theme::muted, page, true);
+    text->setAlignment(Qt::AlignCenter);
+    text->setFixedWidth(340);
+    texts->addWidget(title);
+    texts->addWidget(text, 0, Qt::AlignHCenter);
+    layout->addLayout(texts);
+
+    auto *button = new PillButton(I18n::t("Новий чат", "New chat"), page);
+    button->setFixedWidth(button->sizeHint().width());
+    layout->addWidget(button, 0, Qt::AlignHCenter);
+    layout->addStretch();
+    connect(button, &PillButton::clicked, this, &ChatWindow::showNewChat);
+    return page;
+}
+
+QWidget *ChatWindow::buildChatView()
+{
+    auto *view = new QWidget(this);
+    auto *layout = new QVBoxLayout(view);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    // Header: the peer, "end-to-end encrypted", calls (To be soon…).
+    auto *header = new QWidget(view);
+    auto *headerRow = new QHBoxLayout(header);
+    headerRow->setContentsMargins(24, 16, 24, 16);
+    headerRow->setSpacing(14);
+    m_headerAvatar = new Avatar(52, header);
+    headerRow->addWidget(m_headerAvatar);
+    auto *who = new QVBoxLayout();
+    who->setSpacing(3);
+    m_headerName = label(QString(), Theme::sans(20, QFont::Medium), Theme::ink, header);
+    who->addWidget(m_headerName);
+    auto *secure = new QHBoxLayout();
+    secure->setSpacing(8);
+    secure->addWidget(new IconWidget(QStringLiteral("lock"), 13, Theme::muted, 1.8, header));
+    secure->addWidget(label(I18n::t("наскрізне шифрування", "end-to-end encrypted"), Theme::sans(13), Theme::muted, header));
+    secure->addStretch();
+    who->addLayout(secure);
+    headerRow->addLayout(who, 1);
+    auto *calls = new QVBoxLayout();
+    calls->setSpacing(6);
+    calls->setAlignment(Qt::AlignRight);
+    auto *buttons = new QHBoxLayout();
+    buttons->setSpacing(8);
+    buttons->addStretch();
+    for (const QString &icon : {QStringLiteral("phone"), QStringLiteral("video")})
+    {
+        auto *button = new IconButton(icon, 44, false, header);
+        button->setInert(true);
+        button->setToolTip(I18n::t("Дзвінків ще немає: їх заплановано після MVP", "No calls yet: planned after the MVP"));
+        buttons->addWidget(button);
+    }
+    calls->addLayout(buttons);
+    calls->addWidget(new SoonTag(I18n::t("Дзвінки · To be soon…", "Calls · To be soon…"), header), 0, Qt::AlignRight);
+    headerRow->addLayout(calls);
+    layout->addWidget(header);
+    layout->addWidget(divider(view));
+
+    // Black "No connection…" bar (mockup "Chat: states" -> "Offline").
+    m_offlineBar = new QWidget(view);
+    m_offlineBar->setAutoFillBackground(true);
+    QPalette dark = m_offlineBar->palette();
+    dark.setColor(QPalette::Window, Theme::ink);
+    m_offlineBar->setPalette(dark);
+    auto *offline = new QHBoxLayout(m_offlineBar);
+    offline->setContentsMargins(28, 12, 28, 12);
+    offline->setSpacing(12);
+    offline->addWidget(new Spinner(14, QColor(255, 255, 255, 77), Qt::white, m_offlineBar));
+    m_offlineText = label(QString(), Theme::sans(13), Qt::white, m_offlineBar);
+    offline->addWidget(m_offlineText, 1);
+    auto *retryNow = new LinkLabel(I18n::t("Повторити зараз", "Retry now"), Theme::sans(13), Qt::white, m_offlineBar);
+    offline->addWidget(retryNow);
+    connect(retryNow, &LinkLabel::clicked, this, [this]() { m_engine->reconnectNow(); });
+    m_offlineBar->hide();
+    layout->addWidget(m_offlineBar);
+
+    // Message list.
+    m_scroll = transparentScroll(view);
+    m_messagesHost = new QWidget(m_scroll);
+    m_messagesLayout = new QVBoxLayout(m_messagesHost);
+    m_messagesLayout->setContentsMargins(28, 20, 28, 20);
+    m_messagesLayout->setSpacing(12);
+    m_messagesLayout->addStretch();
+    m_scroll->setWidget(m_messagesHost);
+    layout->addWidget(m_scroll, 1);
+    connect(m_scroll->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int max) {
+        // New messages show up at the bottom - keep the list scrolled to the end.
+        if (m_scroll->property("stickToBottom").toBool())
+        {
+            m_scroll->verticalScrollBar()->setValue(max);
+        }
+    });
+    connect(m_scroll->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+        m_scroll->setProperty("stickToBottom", value >= m_scroll->verticalScrollBar()->maximum() - 40);
+    });
+    m_scroll->setProperty("stickToBottom", true);
+
+    // Composer. Attachments and voice messages are "To be soon…".
+    auto *composer = new QWidget(view);
+    auto *composerColumn = new QVBoxLayout(composer);
+    composerColumn->setContentsMargins(24, 12, 24, 18);
+    composerColumn->setSpacing(8);
+    auto *row = new QHBoxLayout();
+    row->setSpacing(10);
+    auto *clip = new IconButton(QStringLiteral("clip"), 52, false, composer);
+    clip->setInert(true);
+    clip->setToolTip(I18n::t("Вкладень ще немає: їх заплановано після MVP", "No attachments yet: planned after the MVP"));
+    m_composer = new PillLineEdit(I18n::t("Напишіть повідомлення…", "Write a message…"), false, composer);
+    m_composer->setFont(Theme::sans(15));
+    m_composer->setMaxLength(4000);
+    auto *mic = new IconButton(QStringLiteral("mic"), 52, false, composer);
+    mic->setInert(true);
+    mic->setToolTip(I18n::t("Голосових ще немає: їх заплановано після MVP", "No voice messages yet: planned after the MVP"));
+    auto *send = new IconButton(QStringLiteral("send"), 52, true, composer);
+    send->setToolTip(I18n::t("Надіслати (Enter)", "Send (Enter)"));
+    row->addWidget(clip);
+    row->addWidget(m_composer, 1);
+    row->addWidget(mic);
+    row->addWidget(send);
+    composerColumn->addLayout(row);
+    auto *soon = new QHBoxLayout();
+    soon->setSpacing(8);
+    soon->addStretch();
+    soon->addWidget(label(I18n::t("Вкладення та голосові:", "Attachments and voice:"), Theme::sans(11), Theme::muted, composer));
+    soon->addWidget(new SoonTag(QStringLiteral("To be soon…"), composer));
+    soon->addStretch();
+    composerColumn->addLayout(soon);
+    layout->addWidget(composer);
+    connect(send, &IconButton::clicked, this, &ChatWindow::sendCurrent);
+    connect(m_composer, &QLineEdit::returnPressed, this, &ChatWindow::sendCurrent);
+    return view;
+}
+
+QWidget *ChatWindow::buildAside()
+{
+    m_aside = new Panel(28, QColor(255, 255, 255, 153), Qt::white, this);
+    m_aside->setFixedWidth(300);
+    m_aside->setAccessibleName(I18n::t("Про співрозмовника", "About the peer"));
+    auto *outer = new QVBoxLayout(m_aside);
+    outer->setContentsMargins(20, 24, 20, 20);
+    m_asidePages = new QStackedWidget(m_aside);
+    outer->addWidget(m_asidePages);
+
+    // ---- "About the peer" page ----
+    auto *info = new QWidget(m_asidePages);
+    auto *layout = new QVBoxLayout(info);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(16);
+    auto *identity = new QVBoxLayout();
+    identity->setSpacing(8);
+    m_asideAvatar = new Avatar(76, info);
+    identity->addWidget(m_asideAvatar, 0, Qt::AlignHCenter);
+    m_asideName = label(QString(), Theme::sans(20, QFont::Medium), Theme::ink, info);
+    m_asideName->setAlignment(Qt::AlignCenter);
+    m_asideHandle = label(QString(), Theme::mono(12), Theme::muted, info);
+    m_asideHandle->setAlignment(Qt::AlignCenter);
+    identity->addWidget(m_asideName);
+    identity->addWidget(m_asideHandle);
+    layout->addLayout(identity);
+
+    // Session card - shows the real state: do we have a Signal session with this peer or not.
+    m_sessionCard = new Panel(22, Theme::ink, Qt::transparent, info);
+    auto *sessionRow = new QHBoxLayout(m_sessionCard);
+    sessionRow->setContentsMargins(16, 12, 16, 12);
+    sessionRow->setSpacing(10);
+    m_sessionIcon = new IconWidget(QStringLiteral("lock"), 18, Qt::white, 1.6, m_sessionCard);
+    sessionRow->addWidget(m_sessionIcon);
+    auto *sessionTexts = new QVBoxLayout();
+    sessionTexts->setSpacing(2);
+    m_sessionTitle = label(QString(), Theme::sans(13, QFont::Medium), Qt::white, m_sessionCard);
+    m_sessionNote = label(QString(), Theme::mono(10), QColor(255, 255, 255, 166), m_sessionCard);
+    sessionTexts->addWidget(m_sessionTitle);
+    sessionTexts->addWidget(m_sessionNote);
+    sessionRow->addLayout(sessionTexts, 1);
+    layout->addWidget(m_sessionCard);
+
+    // Safety Number is "To be soon…" (digits hidden, like in the mockup).
+    auto *safety = new Panel(22, Qt::transparent, Theme::faint, info);
+    safety->setDashed(true);
+    auto *safetyLayout = new QVBoxLayout(safety);
+    safetyLayout->setContentsMargins(16, 14, 16, 14);
+    safetyLayout->setSpacing(8);
+    auto *safetyTitle = new QHBoxLayout();
+    safetyTitle->setSpacing(10);
+    safetyTitle->addWidget(new IconWidget(QStringLiteral("key"), 18, Theme::ink, 1.6, safety));
+    safetyTitle->addWidget(label(QStringLiteral("Safety Number"), Theme::sans(14), Theme::ink, safety));
+    safetyTitle->addStretch();
+    safetyLayout->addLayout(safetyTitle);
+    QFont hidden = Theme::mono(13);
+    hidden.setLetterSpacing(QFont::AbsoluteSpacing, 1.3);
+    safetyLayout->addWidget(label(QStringLiteral("••••• ••••• •••••"), hidden, alpha(Theme::faint, 150), safety));
+    safetyLayout->addWidget(new SoonTag(QStringLiteral("To be soon…"), safety));
+    layout->addWidget(safety);
+
+    layout->addWidget(soonRow(I18n::t("Спільні медіа та файли", "Shared media and files"), info));
+    layout->addWidget(soonRow(I18n::t("Зникаючі повідомлення", "Disappearing messages"), info));
+    layout->addWidget(soonRow(I18n::t("Сповіщення", "Notifications"), info));
+    layout->addStretch();
+
+    auto *journal = new QPushButton(I18n::t("Технічний журнал", "Technical log"), info);
+    journal->setCursor(Qt::PointingHandCursor);
+    journal->setFixedHeight(44);
+    journal->setFont(Theme::sans(13, QFont::Medium));
+    journal->setStyleSheet(QStringLiteral(
+        "QPushButton { background: #ffffff; color: #0b0b0b; border: 1px solid #e0e0e3; border-radius: 22px; }"
+        "QPushButton:hover { border-color: #0b0b0b; }"));
+    journal->setToolTip(I18n::t("Що відбувається під капотом: X3DH, шифрування, відхилені повідомлення",
+                                "What happens under the hood: X3DH, encryption, rejected messages"));
+    layout->addWidget(journal);
+    m_asidePages->addWidget(info);
+
+    // ---- "Technical log" page ----
+    auto *logPage = new QWidget(m_asidePages);
+    auto *logLayout = new QVBoxLayout(logPage);
+    logLayout->setContentsMargins(0, 0, 0, 0);
+    logLayout->setSpacing(12);
+    auto *logHeader = new QHBoxLayout();
+    logHeader->setSpacing(10);
+    auto *back = new IconButton(QStringLiteral("back"), 36, false, logPage);
+    back->setToolTip(I18n::t("Назад", "Back"));
+    logHeader->addWidget(back);
+    logHeader->addWidget(label(I18n::t("Технічний журнал", "Technical log"), Theme::sans(16, QFont::Medium), Theme::ink, logPage), 1);
+    logLayout->addLayout(logHeader);
+    logLayout->addWidget(label(I18n::t("Що відбувається під капотом: ключі, X3DH, шифрування і відхилені "
+                                       "повідомлення. Сервер бачить лише шифротекст.",
+                                       "What happens under the hood: keys, X3DH, encryption and rejected messages. "
+                                       "The server only ever sees ciphertext."),
+                               Theme::sans(12), Theme::muted, logPage, true));
+    m_log = new QPlainTextEdit(logPage);
+    m_log->setReadOnly(true);
+    m_log->setFont(Theme::mono(10.5));
+    m_log->setMaximumBlockCount(3000);
+    m_log->setStyleSheet(QStringLiteral(
+        "QPlainTextEdit { background: rgba(255,255,255,0.75); border: 1px solid #ffffff; border-radius: 16px;"
+        " padding: 8px; color: #0b0b0b; }"));
+    logLayout->addWidget(m_log, 1);
+    m_asidePages->addWidget(logPage);
+
+    connect(journal, &QPushButton::clicked, this, [this]() {
+        m_asidePages->setCurrentIndex(1);
+        m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+    });
+    connect(back, &IconButton::clicked, this, [this]() { m_asidePages->setCurrentIndex(0); });
+    return m_aside;
+}
+
+// ------------------------------------------------------------------ model
+
+ChatWindow::Conversation &ChatWindow::conversation(const QString &peer)
+{
+    auto it = m_conversations.find(peer);
+    if (it == m_conversations.end())
+    {
+        it = m_conversations.insert(peer, Conversation {peer, {}, 0, QDateTime::currentDateTime()});
+        auto *row = new ChatRow(peer, m_listHost);
+        connect(row, &ChatRow::clicked, this, &ChatWindow::openChat);
+        m_rows.insert(peer, row);
+    }
+    return it.value();
+}
+
+void ChatWindow::refreshList()
+{
+    QList<Conversation *> ordered;
+    for (auto &item : m_conversations) ordered.push_back(&item);
+    std::sort(ordered.begin(), ordered.end(), [](const Conversation *a, const Conversation *b) {
+        return a->lastActivity > b->lastActivity;
+    });
+
+    const QString filter = m_search->text().trimmed();
+    for (ChatRow *row : std::as_const(m_rows))
+    {
+        m_listLayout->removeWidget(row);
+    }
+    int visible = 0;
+    for (int i = 0; i < ordered.size(); ++i)
+    {
+        Conversation *item = ordered.at(i);
+        ChatRow *row = m_rows.value(item->peer);
+        const bool match = filter.isEmpty() || item->peer.contains(filter, Qt::CaseInsensitive);
+        m_listLayout->insertWidget(m_listLayout->count() - 1, row);
+        row->setVisible(match);
+        visible += match ? 1 : 0;
+
+        QString preview = I18n::t("Новий чат", "New chat");
+        QDateTime time;
+        for (auto it = item->messages.crbegin(); it != item->messages.crend(); ++it)
+        {
+            preview = it->notice ? I18n::t("Повідомлення відхилено", "Message rejected") : it->text;
+            time = it->time;
+            break;
+        }
+        row->setPreview(preview, time);
+        row->setUnread(item->unread);
+        row->setSelected(item->peer == m_current);
+    }
+    const bool none = m_conversations.isEmpty();
+    m_listEmpty->setText(none ? I18n::t("Поки немає чатів.\nНатисніть «+» і знайдіть друга за ім'ям користувача.",
+                                        "No chats yet.\nPress \"+\" and find a friend by username.")
+                              : I18n::t("Нічого не знайдено.", "Nothing found."));
+    m_listEmpty->setVisible(visible == 0);
+    m_listHost->parentWidget()->parentWidget()->setVisible(visible > 0);
+}
+
+void ChatWindow::openChat(const QString &peer)
+{
+    Conversation &chat = conversation(peer);
+    chat.unread = 0;
+    m_current = peer;
+    m_headerAvatar->setName(peer);
+    m_headerName->setText(peer);
+    renderMessages();
+    updateAside();
+    updateOffline();
+    m_center->setCurrentWidget(m_chatView);
+    m_aside->show();
+    refreshList();
+    m_composer->setFocus();
+}
+
+void ChatWindow::renderMessages()
+{
+    // Rebuild the whole list: there aren't many chats or messages in memory anyway.
+    m_bubbles.clear();
+    while (m_messagesLayout->count() > 1)
+    {
+        QLayoutItem *item = m_messagesLayout->takeAt(0);
+        delete item->widget();
+        delete item;
+    }
+    const Conversation &chat = m_conversations[m_current];
+    QDate lastDay;
+    for (const Message &message : chat.messages)
+    {
+        if (message.time.date() != lastDay)
+        {
+            lastDay = message.time.date();
+            const QString day = lastDay == QDate::currentDate() ? I18n::t("СЬОГОДНІ", "TODAY")
+                                                                : lastDay.toString("dd.MM.yyyy");
+            m_messagesLayout->insertWidget(m_messagesLayout->count() - 1,
+                                           new NoticePill(NoticePill::Kind::Day, day, m_messagesHost), 0,
+                                           Qt::AlignHCenter);
+        }
+        appendToView(message);
+    }
+    if (chat.messages.isEmpty())
+    {
+        m_messagesLayout->insertWidget(
+            m_messagesLayout->count() - 1,
+            new NoticePill(NoticePill::Kind::Info,
+                           I18n::t("Перше повідомлення встановить захищену сесію (X3DH)",
+                                   "The first message will set up a secure session (X3DH)"), m_messagesHost),
+            0, Qt::AlignHCenter);
+    }
+    if (m_settingUp == m_current)
+    {
+        onSessionSetup(m_current, true);
+    }
+    m_scroll->setProperty("stickToBottom", true);
+    scrollToBottom();
+}
+
+void ChatWindow::appendToView(const Message &message)
+{
+    QWidget *widget = nullptr;
+    Qt::Alignment align;
+    if (message.notice)
+    {
+        widget = new NoticePill(NoticePill::Kind::Warning, message.text, m_messagesHost);
+        align = Qt::AlignHCenter;
+    }
+    else
+    {
+        auto *bubble = new MessageBubble(message.mine, message.text, message.time, m_messagesHost);
+        if (message.mine)
+        {
+            bubble->setState(message.state, message.detail);
+            m_bubbles.insert(message.localId, bubble);
+            const QString localId = message.localId;
+            connect(bubble, &MessageBubble::retryRequested, this, [this, localId]() {
+                m_engine->retryMessage(localId);
+            });
+        }
+        widget = bubble;
+    }
+    // The "setting up a session" pill always stays last.
+    int index = m_messagesLayout->count() - 1;
+    if (m_sessionPill && m_messagesLayout->indexOf(m_sessionPill) >= 0)
+    {
+        index = m_messagesLayout->indexOf(m_sessionPill);
+    }
+    m_messagesLayout->insertWidget(index, widget, 0, align);
+}
+
+void ChatWindow::scrollToBottom()
+{
+    QTimer::singleShot(0, this, [this]() {
+        m_scroll->verticalScrollBar()->setValue(m_scroll->verticalScrollBar()->maximum());
+    });
+}
+
+void ChatWindow::sendCurrent()
+{
+    const QString text = m_composer->text().trimmed();
+    if (text.isEmpty() || m_current.isEmpty())
+    {
+        return;
+    }
+    m_composer->clear();
+    const QString peer = m_current;
+    const QString localId = m_engine->sendMessage(peer, text);
+    m_localToPeer.insert(localId, peer);
+
+    Conversation &chat = conversation(peer);
+    const bool firstToday = chat.messages.isEmpty() || chat.messages.last().time.date() != QDate::currentDate();
+    Message message {localId, true, false, text, QDateTime::currentDateTime(), ChatEngine::Outgoing::Pending, QString()};
+    chat.messages.push_back(message);
+    chat.lastActivity = message.time;
+    if (firstToday)
+    {
+        renderMessages();
+    }
+    else
+    {
+        appendToView(message);
+        m_scroll->setProperty("stickToBottom", true);
+        scrollToBottom();
+    }
+    refreshList();
+}
+
+void ChatWindow::updateAside()
+{
+    if (m_current.isEmpty())
+    {
+        return;
+    }
+    m_asideAvatar->setName(m_current);
+    m_asideName->setText(m_current);
+    m_asideHandle->setText(QStringLiteral("@") + m_current);
+    const bool session = m_engine->hasSession(m_current);
+    m_sessionCard->setFill(session ? Theme::ink : QColor(255, 255, 255, 200));
+    m_sessionIcon->setColor(session ? QColor(Qt::white) : Theme::ink);
+    m_sessionTitle->setText(session ? I18n::t("Сесію встановлено", "Session established")
+                                    : I18n::t("Сесії ще немає", "No session yet"));
+    m_sessionNote->setText(session ? I18n::t("X3DH · НАСКРІЗНЕ ШИФРУВАННЯ", "X3DH · END-TO-END ENCRYPTED")
+                                   : I18n::t("З'ЯВИТЬСЯ З ПЕРШИМ ПОВІДОМЛЕННЯМ", "COMES WITH THE FIRST MESSAGE"));
+    QPalette titlePalette = m_sessionTitle->palette();
+    titlePalette.setColor(QPalette::WindowText, session ? QColor(Qt::white) : Theme::ink);
+    m_sessionTitle->setPalette(titlePalette);
+    QPalette notePalette = m_sessionNote->palette();
+    notePalette.setColor(QPalette::WindowText, session ? QColor(255, 255, 255, 166) : Theme::muted);
+    m_sessionNote->setPalette(notePalette);
+}
+
+void ChatWindow::updateOffline()
+{
+    if (m_online)
+    {
+        m_offlineBar->hide();
+        m_countdown.stop();
+        return;
+    }
+    if (m_retryIn > 0)
+    {
+        m_offlineText->setText(I18n::t("Немає з'єднання. Перепідключаємося через %1 с…",
+                                       "No connection. Reconnecting in %1 s…").arg(m_retryIn));
+    }
+    else if (m_retryIn == 0)
+    {
+        m_offlineText->setText(I18n::t("Підключаємося до сервера…", "Connecting to the server…"));
+    }
+    else
+    {
+        m_offlineText->setText(I18n::t("З'єднання закрито: цей акаунт підключився в іншому місці.",
+                                       "Disconnected: this account connected from somewhere else."));
+    }
+    m_offlineBar->show();
+}
+
+void ChatWindow::showNewChat()
+{
+    ChatEngine *engine = m_engine.get();
+    auto *overlay = new NewChatOverlay(
+        m_engine->username(),
+        [engine](const QString &name, std::function<void(bool, const QString &)> done) {
+            engine->findUser(name, std::move(done));
+        },
+        this);
+    connect(overlay, &NewChatOverlay::chatRequested, this, &ChatWindow::openChat);
+    overlay->open();
+}
+
+void ChatWindow::showAbout()
+{
+    (new AboutOverlay(this))->open();
+}
+
+void ChatWindow::appendLog(const QDateTime &time, const QString &tag, const QString &text)
+{
+    const bool alarm = tag == QLatin1String("REJECTED") || tag == QLatin1String("LAB");
+    const QString color = alarm ? QStringLiteral("#b3261e") : QStringLiteral("#0b0b0b");
+    m_log->appendHtml(QStringLiteral("<span style='color:#8a8a90'>%1</span> <b style='color:%2'>[%3]</b> "
+                                     "<span style='color:#2a2a2e'>%4</span>")
+                          .arg(time.toString("HH:mm:ss"), color, tag.toHtmlEscaped(), text.toHtmlEscaped()));
+}
+
+// ------------------------------------------------------------------ engine events
+
+void ChatWindow::onReceived(const QString &from, const QString &text)
+{
+    Conversation &chat = conversation(from);
+    Message message {QString(), false, false, text, QDateTime::currentDateTime(), ChatEngine::Outgoing::Delivered,
+                     QString()};
+    const bool firstToday = chat.messages.isEmpty() || chat.messages.last().time.date() != QDate::currentDate();
+    chat.messages.push_back(message);
+    chat.lastActivity = message.time;
+    if (from == m_current)
+    {
+        firstToday ? renderMessages() : appendToView(message);
+        if (m_engine->hasSession(from)) updateAside();
+    }
+    else
+    {
+        ++chat.unread;
+    }
+    refreshList();
+}
+
+void ChatWindow::onRejected(const QString &from, const QString &reason)
+{
+    Conversation &chat = conversation(from);
+    Message message;
+    message.notice = true;
+    message.text = I18n::t("Повідомлення від %1 відхилено: %2", "Message from %1 rejected: %2").arg(from, reason);
+    message.time = QDateTime::currentDateTime();
+    chat.messages.push_back(message);
+    chat.lastActivity = message.time;
+    if (from == m_current)
+    {
+        appendToView(message);
+    }
+    else
+    {
+        ++chat.unread;
+    }
+    refreshList();
+}
+
+void ChatWindow::onOutgoing(const QString &localId, ChatEngine::Outgoing state, const QString &detail)
+{
+    const QString peer = m_localToPeer.value(localId);
+    if (peer.isEmpty())
+    {
+        return;
+    }
+    Conversation &chat = conversation(peer);
+    for (Message &message : chat.messages)
+    {
+        if (message.localId == localId)
+        {
+            if (message.state != ChatEngine::Outgoing::Delivered || state == ChatEngine::Outgoing::Failed)
+            {
+                message.state = state;
+                message.detail = detail;
+            }
+            break;
+        }
+    }
+    if (MessageBubble *bubble = m_bubbles.value(localId))
+    {
+        bubble->setState(state, detail);
+    }
+    if (state == ChatEngine::Outgoing::Delivered)
+    {
+        m_localToPeer.remove(localId);
+    }
+    if (peer == m_current)
+    {
+        updateAside();
+    }
+}
+
+void ChatWindow::onSessionSetup(const QString &peer, bool inProgress)
+{
+    m_settingUp = inProgress ? peer : QString();
+    if (m_sessionPill)
+    {
+        m_messagesLayout->removeWidget(m_sessionPill);
+        m_sessionPill->deleteLater();
+        m_sessionPill.clear();
+    }
+    if (inProgress && peer == m_current)
+    {
+        m_sessionPill = new NoticePill(NoticePill::Kind::Progress, I18n::t("ВСТАНОВЛЮЄМО ЗАХИЩЕНУ СЕСІЮ…", "SETTING UP A SECURE SESSION…"),
+                                       m_messagesHost);
+        m_messagesLayout->insertWidget(m_messagesLayout->count() - 1, m_sessionPill, 0, Qt::AlignHCenter);
+        scrollToBottom();
+    }
+    if (!inProgress && peer == m_current)
+    {
+        updateAside();
+    }
+}
+
+void ChatWindow::onConnection(bool online, int retryInSeconds)
+{
+    m_online = online;
+    m_retryIn = retryInSeconds;
+    if (!online && retryInSeconds > 0)
+    {
+        m_countdown.start();
+    }
+    updateOffline();
+}
+
+// ------------------------------------------------------------------ background
+
+void ChatWindow::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.fillRect(rect(), QColor(0xcd, 0xcd, 0xd0));
+
+    // Two soft light spots (radial gradients in the mockup).
+    auto glow = [&](qreal cx, qreal cy, qreal rx, qreal ry, const QColor &color) {
+        painter.save();
+        painter.translate(cx, cy);
+        painter.scale(1.0, ry / rx);
+        QRadialGradient gradient(QPointF(0, 0), rx);
+        QColor transparent = color;
+        transparent.setAlpha(0);
+        gradient.setColorAt(0, color);
+        gradient.setColorAt(0.7, transparent);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(gradient);
+        painter.drawEllipse(QPointF(0, 0), rx, rx);
+        painter.restore();
+    };
+    glow(width() * 0.74, height() * 0.06, 520, 380, QColor(0xfa, 0xfa, 0xfa));
+    glow(width() * 0.14, height() * 0.98, 480, 420, QColor(0xf2, 0xf2, 0xf3));
+
+    // Two shaded "spheres" behind the glass.
+    auto sphere = [&](const QRectF &box, qreal fx, qreal fy, const QColor &edge, qreal stop) {
+        QRadialGradient gradient(box.center(), box.width() / 2, QPointF(box.left() + box.width() * fx,
+                                                                         box.top() + box.height() * fy));
+        gradient.setColorAt(0, Qt::white);
+        gradient.setColorAt(stop, edge);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(gradient);
+        painter.drawEllipse(box);
+    };
+    sphere(QRectF(width() - 140 - 340, -90, 340, 340), 0.35, 0.30, QColor(0xb9, 0xb9, 0xbe), 0.72);
+    sphere(QRectF(width() * 0.48, height() - 300 + 120, 300, 300), 0.40, 0.30, QColor(0xa9, 0xa9, 0xaf), 0.75);
+}
