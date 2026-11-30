@@ -4,6 +4,7 @@ from fastapi import FastAPI
 
 from app.api.routes.auth import router as auth_router
 from app.api.routes.keys import router as keys_router
+from app.api.routes.ws import router as ws_router
 from app.db import models  # noqa: F401  - registers the tables in Base.metadata
 from app.core.config import settings
 from app.db.session import Base, engine
@@ -28,6 +29,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth_router)
     app.include_router(keys_router)
+    app.include_router(ws_router)
     return app
 
 
