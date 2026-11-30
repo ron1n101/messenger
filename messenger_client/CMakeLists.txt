@@ -52,11 +52,11 @@ add_library(crypto_core
 target_include_directories(crypto_core PUBLIC src third_party/libsignal-protocol-c/src)
 target_link_libraries(crypto_core PUBLIC OpenSSL::Crypto signal-protocol-c)
 
-# ---- Network layer (needs Qt 6: Core, Network, WebSockets) ----
+# ---- Network layer and console client (need Qt 6: Core, Network, WebSockets) ----
 # Without Qt only the crypto core and its tests get built.
 find_package(Qt6 6.4 QUIET COMPONENTS Core Network WebSockets)
 if (Qt6_FOUND)
-    message(STATUS "Qt ${Qt6_VERSION} found: building messenger_net and net_tests")
+    message(STATUS "Qt ${Qt6_VERSION} found: building messenger_net, messenger_cli and net_tests")
     add_library(messenger_net
         src/app/i18n.cpp
         src/app/i18n.h
@@ -71,8 +71,16 @@ if (Qt6_FOUND)
     )
     set_target_properties(messenger_net PROPERTIES AUTOMOC ON)
     target_link_libraries(messenger_net PUBLIC crypto_core Qt6::Core Qt6::Network Qt6::WebSockets)
+
+    add_executable(messenger_cli
+        src/cli/main.cpp
+        src/cli/command_runner.cpp
+        src/cli/command_runner.h
+    )
+    set_target_properties(messenger_cli PROPERTIES AUTOMOC ON)
+    target_link_libraries(messenger_cli PRIVATE messenger_net)
 else()
-    message(STATUS "Qt6 (Core, Network, WebSockets) not found: the network layer is not built")
+    message(STATUS "Qt6 (Core, Network, WebSockets) not found: messenger_cli is not built")
 endif()
 
 enable_testing()
