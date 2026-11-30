@@ -66,6 +66,8 @@ if (Qt6_FOUND)
         src/net/api_client.h
         src/net/ws_client.cpp
         src/net/ws_client.h
+        src/app/chat_engine.cpp
+        src/app/chat_engine.h
     )
     set_target_properties(messenger_net PROPERTIES AUTOMOC ON)
     target_link_libraries(messenger_net PUBLIC crypto_core Qt6::Core Qt6::Network Qt6::WebSockets)
