@@ -11,9 +11,9 @@
 #include <cstring>
 #include <memory>
 
-// Эти тесты вызывают коллбэки ТОЧНО ТАК ЖЕ, как их будет вызывать libsignal:
-// через указатели из структуры (store.load_session_func(...)) и с store.user_data
-// последним параметром.
+// These tests call the callbacks exactly the way libsignal does:
+// through the function pointers in the struct, with store.user_data
+// as the last argument.
 
 namespace {
     using SignalBufferPtr = std::unique_ptr<signal_buffer, decltype(&signal_buffer_free)>;
@@ -26,8 +26,8 @@ namespace {
         return SignalContextManager::instance().rawContext();
     }
 
-    // Адрес собеседника. Имя — строковый литерал ("bob"): он живёт всю программу,
-    // поэтому указатель address.name не «повиснет» (см. теорию 1.5 в брифинге).
+    // Peer address. The name is a string literal, so it lives for the whole program
+    // and address.name can't dangle.
     signal_protocol_address makeAddress(const char *name, int deviceId)
     {
         signal_protocol_address address{};
@@ -53,7 +53,7 @@ namespace {
 }
 
 // =====================================================================
-// 1. Хранилище сессий
+// 1. Session store
 // =====================================================================
 TEST_CASE("Session store struct points back to the store object", "[store][session]")
 {
@@ -67,7 +67,7 @@ TEST_CASE("Session store struct points back to the store object", "[store][sessi
     REQUIRE(store.contains_session_func != nullptr);
     REQUIRE(store.delete_session_func != nullptr);
     REQUIRE(store.delete_all_sessions_func != nullptr);
-    // Объект хранилища — наш (C++), библиотека не должна его уничтожать.
+    // The store object is ours (C++), libsignal must not destroy it.
     REQUIRE(store.destroy_func == nullptr);
 }
 
@@ -77,7 +77,7 @@ TEST_CASE("Session store: empty store has no sessions", "[store][session]")
     signal_protocol_session_store store = sessions.toSignalStore();
     const signal_protocol_address bob = makeAddress("bob", 1);
 
-    // Контракт load: 0 = «не найдено», и record остаётся пустым.
+    // load contract: 0 = not found, and record stays empty.
     signal_buffer *record = nullptr;
     REQUIRE(store.load_session_func(&record, nullptr, &bob, store.user_data) == 0);
     REQUIRE(record == nullptr);
@@ -96,16 +96,16 @@ TEST_CASE("Session store: store then load returns the same bytes", "[store][sess
     REQUIRE(store.store_session_func(&bob, record.data(), record.size(), nullptr, 0, store.user_data) == 0);
     REQUIRE(store.contains_session_func(&bob, store.user_data) == 1);
 
-    // Контракт load: 1 = «загружено», record — НОВЫЙ буфер, освобождает тот, кто вызвал.
+    // load contract: 1 = loaded, record is a NEW buffer that the caller frees.
     signal_buffer *rawLoaded = nullptr;
     signal_buffer *rawUserRecord = nullptr;
     REQUIRE(store.load_session_func(&rawLoaded, &rawUserRecord, &bob, store.user_data) == 1);
     SignalBufferPtr loaded(rawLoaded, signal_buffer_free);
     REQUIRE(bufferToBytes(loaded.get()) == record);
-    // Дополнительных данных приложения мы не храним.
+    // we don't keep any extra app data
     REQUIRE(rawUserRecord == nullptr);
 
-    // Повторное сохранение заменяет запись, а не добавляет вторую.
+    // Saving again replaces the record instead of adding a second one.
     Bytes newer = {0x09, 0x08};
     REQUIRE(store.store_session_func(&bob, newer.data(), newer.size(), nullptr, 0, store.user_data) == 0);
     REQUIRE(sessions.size() == 1);
@@ -127,7 +127,7 @@ TEST_CASE("Session store: addresses differ by name and by device", "[store][sess
     Bytes record = {0xAA};
     REQUIRE(store.store_session_func(&bobPhone, record.data(), record.size(), nullptr, 0, store.user_data) == 0);
 
-    // Тот же Боб, но другое устройство — другая сессия. И другое имя — тоже.
+    // Same Bob on another device is another session. Another name too.
     REQUIRE(store.contains_session_func(&bobLaptop, store.user_data) == 0);
     REQUIRE(store.contains_session_func(&carol, store.user_data) == 0);
 }
@@ -147,7 +147,7 @@ TEST_CASE("Session store: sub-device sessions exclude the main device", "[store]
         REQUIRE(store.store_session_func(address, record.data(), record.size(), nullptr, 0, store.user_data) == 0);
     }
 
-    // У Боба дополнительные устройства — 2 и 3 (устройство 1 — основное, его нет в списке).
+    // Bob's extra devices are 2 and 3 (device 1 is the main one and isn't listed).
     signal_int_list *rawList = nullptr;
     REQUIRE(store.get_sub_device_sessions_func(&rawList, "bob", 3, store.user_data) == 2);
     IntListPtr list(rawList, signal_int_list_free);
@@ -170,12 +170,12 @@ TEST_CASE("Session store: delete one and delete all", "[store][session]")
         REQUIRE(store.store_session_func(address, record.data(), record.size(), nullptr, 0, store.user_data) == 0);
     }
 
-    // Контракт delete: 1 = удалили, 0 = нечего было удалять.
+    // delete contract: 1 = deleted, 0 = nothing to delete.
     REQUIRE(store.delete_session_func(&bob1, store.user_data) == 1);
     REQUIRE(store.delete_session_func(&bob1, store.user_data) == 0);
     REQUIRE(store.contains_session_func(&bob1, store.user_data) == 0);
 
-    // delete_all удаляет все устройства Боба и возвращает, сколько удалено. Кэрол остаётся.
+    // delete_all removes all of Bob's devices and returns how many. Carol stays.
     REQUIRE(store.delete_all_sessions_func("bob", 3, store.user_data) == 1);
     REQUIRE(store.contains_session_func(&bob2, store.user_data) == 0);
     REQUIRE(store.contains_session_func(&carol, store.user_data) == 1);
@@ -183,7 +183,7 @@ TEST_CASE("Session store: delete one and delete all", "[store][session]")
 }
 
 // =====================================================================
-// 2. Хранилище ключей личности
+// 2. Identity key store
 // =====================================================================
 TEST_CASE("Identity store returns our own key pair and registration id", "[store][identity]")
 {
@@ -199,7 +199,7 @@ TEST_CASE("Identity store returns our own key pair and registration id", "[store
     REQUIRE(store.get_local_registration_id(store.user_data, &registrationId) == 0);
     REQUIRE(registrationId == 777);
 
-    // Буферы создаёт хранилище, освобождает вызывающий. В private_data секрет — затираем.
+    // The store creates the buffers, the caller frees them. private_data is a secret, so wipe it.
     signal_buffer *rawPublic = nullptr;
     signal_buffer *rawPrivate = nullptr;
     REQUIRE(store.get_identity_key_pair(&rawPublic, &rawPrivate, store.user_data) == 0);
@@ -209,7 +209,7 @@ TEST_CASE("Identity store returns our own key pair and registration id", "[store
     REQUIRE(bufferToBytes(publicKey.get()) == serializedPublicKey(me.get()));
     REQUIRE(signal_buffer_len(privateKey.get()) == 32);
 
-    // Приватный ключ из хранилища — это действительно наш приватный ключ.
+    // The private key from the store really is our private key.
     ec_private_key *rawRestored = nullptr;
     REQUIRE(curve_decode_private_point(&rawRestored, signal_buffer_data(privateKey.get()),
                                        signal_buffer_len(privateKey.get()), appContext()) == SG_SUCCESS);
@@ -231,17 +231,17 @@ TEST_CASE("Identity store trusts on first use and detects key change", "[store][
     Bytes realKey = serializedPublicKey(realBob.get());
     Bytes fakeKey = serializedPublicKey(fakeBob.get());
 
-    // Первая встреча: про Боба ничего не знаем — доверяем (TOFU).
+    // First contact: we know nothing about Bob, so we trust him (TOFU).
     REQUIRE(store.is_trusted_identity(&bob, realKey.data(), realKey.size(), store.user_data) == 1);
 
-    // Запомнили ключ Боба.
+    // Remember Bob's key.
     REQUIRE(store.save_identity(&bob, realKey.data(), realKey.size(), store.user_data) == 0);
 
-    // Тот же ключ — по-прежнему доверяем. Другой ключ — НЕ доверяем: это может быть подмена.
+    // Same key - still trusted. A different key is NOT trusted: could be an impostor.
     REQUIRE(store.is_trusted_identity(&bob, realKey.data(), realKey.size(), store.user_data) == 1);
     REQUIRE(store.is_trusted_identity(&bob, fakeKey.data(), fakeKey.size(), store.user_data) == 0);
 
-    // Доверие привязано к адресу: для Кэрол этот ключ ещё «первая встреча».
+    // Trust is per address: for Carol this key is still a first contact.
     const signal_protocol_address carol = makeAddress("carol", 1);
     REQUIRE(store.is_trusted_identity(&carol, fakeKey.data(), fakeKey.size(), store.user_data) == 1);
 }
@@ -263,8 +263,8 @@ TEST_CASE("Identity store forgets a contact when key_data is null", "[store][ide
     REQUIRE(store.save_identity(&bob, oldKey.data(), oldKey.size(), store.user_data) == 0);
     REQUIRE(store.is_trusted_identity(&bob, newKey.data(), newKey.size(), store.user_data) == 0);
 
-    // По контракту key_data == nullptr значит «забыть ключ этого собеседника»
-    // (так будет работать кнопка «я сверил Safety Number, доверять новому ключу»).
+    // key_data == nullptr means "forget this peer's key"
+    // (that's what "I verified the Safety Number, trust the new key" will use).
     REQUIRE(store.save_identity(&bob, nullptr, 0, store.user_data) == 0);
     REQUIRE(store.is_trusted_identity(&bob, newKey.data(), newKey.size(), store.user_data) == 1);
 }

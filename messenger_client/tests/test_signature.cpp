@@ -9,11 +9,7 @@
 TEST_CASE ("ED25519 sign and verify roundtrip with the generarated keys", "[signature]")
 {
 
-    // ШАГ 1: сгенерируй пару ключей через CryptoUtils::generateEd25519KeyPair()
-    // ШАГ 2: подготовь произвольное сообщение (например, Bytes из строки "hello world")
-    // ШАГ 3: подпиши сообщение приватным ключом через CryptoUtils::ed25519Sign
-    // ШАГ 4: проверь подпись публичным ключом через CryptoUtils::ed25519Verify
-    // ШАГ 5: REQUIRE, что результат — true
+    // Generate keys, sign "Hello, World!", verify with the public key.
 
     KeyPair kp = CryptoUtils::generateEd25519keyPair();
     std::string hex = "48656c6c6f2c20576f726c6421";
@@ -28,10 +24,8 @@ TEST_CASE ("ED25519 sign and verify roundtrip with the generarated keys", "[sign
 
 TEST_CASE("Ed25519 signature matches RFC 8032 test vector", "[signature]")
 {
-    // ШАГ 1: возьми официальный тест-вектор из задания (SECRET KEY, PUBLIC KEY, SIGNATURE)
-    // ШАГ 2: обрати внимание — MESSAGE пустое! Как будет выглядеть пустой Bytes?
-    // ШАГ 3: подпиши пустое сообщение приватным ключом из вектора
-    // ШАГ 4: сравни результат с ожидаемой подписью из RFC побайтово
+    // RFC 8032 test vector 1: empty message. Sign it and compare
+    // the signature with the RFC byte by byte.
 
     Bytes secretKey   = bytesFromHex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
     Bytes emptyMessage = {};
@@ -43,8 +37,7 @@ TEST_CASE("Ed25519 signature matches RFC 8032 test vector", "[signature]")
 
 TEST_CASE("Ed25519 verify returns true for valid RFC 8032 signature", "[signature]")
 {
-    // ШАГ 1: возьми PUBLIC KEY, MESSAGE и SIGNATURE из того же (или другого) тест-вектора RFC
-    // ШАГ 2: вызови ed25519Verify и проверь, что результат — true
+    // Verify the RFC signature with the RFC public key.
 
     Bytes publicKey = bytesFromHex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
     Bytes message = {};
@@ -55,9 +48,7 @@ TEST_CASE("Ed25519 verify returns true for valid RFC 8032 signature", "[signatur
 
 TEST_CASE("Ed25519 verify returns false for tampered signature", "[signature][negative]")
 {
-    // ШАГ 1: сгенерируй ключи, подпиши сообщение (как в первом тесте)
-    // ШАГ 2: испорти ОДИН байт в подписи (например: signature[0] ^= 0xFF;)
-    // ШАГ 3: проверь, что ed25519Verify вернул false
+    // Sign, flip one byte of the signature, verify must return false.
 
 
     KeyPair kp = CryptoUtils::generateEd25519keyPair();
@@ -73,10 +64,7 @@ TEST_CASE("Ed25519 verify returns false for tampered signature", "[signature][ne
 
 TEST_CASE("Ed25519 verify returns false when using wrong public key", "[signature][negative]")
 {
-    // ШАГ 1: сгенерируй ДВЕ разные пары ключей (kp1 и kp2)
-    // ШАГ 2: подпиши сообщение приватным ключом ПЕРВОЙ пары
-    // ШАГ 3: попробуй проверить подпись публичным ключом ВТОРОЙ пары
-    // ШАГ 4: результат должен быть false
+    // Signature from key pair 1 must not verify with the public key of key pair 2.
 
     KeyPair kp1 = CryptoUtils::generateEd25519keyPair();
     KeyPair kp2 = CryptoUtils::generateEd25519keyPair();

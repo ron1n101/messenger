@@ -4,7 +4,7 @@
 
 TEST_CASE("HKDF matches RFC 5869 Test Case 1", "[kdf]")
 {
-    // Тест-вектор из RFC 5869, Appendix A.1
+    // Test vector from RFC 5869, Appendix A.1
     Bytes ikm  = bytesFromHex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
     Bytes salt = bytesFromHex("000102030405060708090a0b0c");
     Bytes info = bytesFromHex("f0f1f2f3f4f5f6f7f8f9");
@@ -14,16 +14,16 @@ TEST_CASE("HKDF matches RFC 5869 Test Case 1", "[kdf]")
 
     Bytes result = CryptoUtils::hkdf(ikm, salt, info, L);
 
-    REQUIRE(result.size() == L);   // проверь и размер тоже, не только содержимое
+    REQUIRE(result.size() == L);   // check the size too, not just the bytes
     REQUIRE(result == expectedOkm);
 }
 
 
 TEST_CASE("HKDF matches RFC 5869 Test Case 2", "[kdf]")
 {
-    // ЗАДАНИЕ: возьми Test Case 2 из RFC 5869 (там длинные входные данные и L = 82).
-    // Он полезен именно тем, что проверяет работу на ДРУГОЙ длине выхода —
-    // если бы ты случайно захардкодил 42 где-то внутри, этот тест бы это поймал.
+    // RFC 5869 Test Case 2: long inputs and L = 82.
+    // Useful because it uses a different output length - if 42 were hardcoded
+    // somewhere inside, this would catch it.
     Bytes ikm = bytesFromHex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f");
     Bytes salt = bytesFromHex("606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf");
     Bytes info = bytesFromHex("b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
@@ -40,15 +40,11 @@ TEST_CASE("HKDF matches RFC 5869 Test Case 2", "[kdf]")
 
 TEST_CASE("HKDF produces different output for different info", "[kdf]")
 {
-    // ЗАДАНИЕ: это важный СМЫСЛОВОЙ тест, не из RFC.
-    // Возьми ОДИНАКОВЫЕ ikm и salt, но РАЗНЫЕ info — результаты должны отличаться.
+    // Not from the RFC, but important: same ikm and salt, different info -> different keys.
     //
-    // Почему это критично: именно на этом свойстве построен весь X3DH/Double Ratchet —
-    // из одного DH-секрета выводится несколько НЕЗАВИСИМЫХ ключей
-    // (например, "ключ для шифрования" и "ключ для аутентификации"),
-    // и они различаются ТОЛЬКО значением info.
-    // Если бы info не влиял на результат — все эти ключи были бы одинаковыми,
-    // и вся схема безопасности развалилась бы.
+    // X3DH and the Double Ratchet rely on exactly this: several independent keys
+    // (e.g. one for encryption, one for authentication) come from one DH secret
+    // and differ only by info. If info didn't matter, they would all be the same key.
 
     Bytes ikm  = bytesFromHex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f");
     Bytes salt = bytesFromHex("606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
@@ -64,8 +60,7 @@ TEST_CASE("HKDF produces different output for different info", "[kdf]")
 }
 TEST_CASE("HKDF produces requested output length", "[kdf]")
 {
-    // ЗАДАНИЕ: проверь, что при запросе разных длин (например, 16, 32, 64)
-    // функция реально возвращает Bytes именно такого размера.
+    // Asking for 16, 32 or 64 bytes must give exactly that many.
 
     Bytes ikm = bytesFromHex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
     Bytes salt = bytesFromHex("000102030405060708090a0b0c");

@@ -6,55 +6,54 @@
 #include "crypto/helper.h"   // bytesFromHex
 #include <cstddef>
 
-// Проверяем шифрование по официальному тест-вектору AES-GCM.
-// Фиксированные ключ и IV нужны, чтобы результат каждый раз был одинаковым.
+// Known-answer tests from the GCM spec (McGrew & Viega).
+// Fixed key and IV so the output is the same every run.
 TEST_CASE("AES-GCM matches Test Case 13 (empty plaintext)", "[aead]")
 {
-	// Тест-вектор 13: ключ и IV нулевые, открытый текст и AAD пустые.
+	// Test Case 13: zero key and IV, empty plaintext and AAD.
 	const Bytes key(32, 0x00);
 	const Bytes iv(12, 0x00);
 	const Bytes plainText;
 	const Bytes aad;
-	// Для пустого текста шифротекст тоже пустой; проверяем известный тег.
+	// Empty plaintext -> empty ciphertext, only the tag is checked.
 	const Bytes expectedTag = bytesFromHex("530f8afbc74536b9a963b4f1c4cb738b");
 
-	// WithIv позволяет задать фиксированный IV вместо случайного.
+	// WithIv lets us pass a fixed IV instead of a random one.
 	const CryptoUtils::AeadCipherText result =
 		CryptoInternal::aesGcmEncryptWithIv(key, iv, plainText, aad);
 
-	// Проверяем, что IV сохранён, шифротекст пуст, а тег совпал с эталоном.
+	// IV kept, ciphertext empty, tag matches.
 	REQUIRE(result.iv == iv);
 	REQUIRE(result.cipherText.empty());
 	REQUIRE(result.tag == expectedTag);
 }
 
-// Проверяем AES-GCM на эталонном векторе с одним блоком открытого текста.
+// One block of plaintext.
 TEST_CASE("AES-GCM matches Test Case 14", "[aead]")
 {
-	// Тест-вектор 14: 32-байтовый ключ, 12-байтовый IV и 16 нулевых байтов текста.
+	// Test Case 14: 32-byte key, 12-byte IV, 16 zero bytes of plaintext.
 	const Bytes key(32, 0x00);
 	const Bytes iv(12, 0x00);
 	const Bytes plainText(16, 0x00);
 	const Bytes aad;
-	// Ожидаемые значения опубликованы в тестовом векторе AES-GCM.
+	// Expected values straight from the test vector.
 	const Bytes expectedCipherText = bytesFromHex("cea7403d4d606b6e074ec5d3baf39d18");
 	const Bytes expectedTag = bytesFromHex("d0d1c8a799996bf0265b98b5d48ab919");
 
-	// Шифруем с теми же фиксированными параметрами, что и в векторе.
+	// Same fixed parameters as the vector.
 	const CryptoUtils::AeadCipherText result =
 		CryptoInternal::aesGcmEncryptWithIv(key, iv, plainText, aad);
 
-	// Сравнение с эталоном проверяет точные результаты, а расшифрование — обратный путь.
+	// Exact match against the vector, then decrypt it back.
 	REQUIRE(result.cipherText == expectedCipherText);
 	REQUIRE(result.tag == expectedTag);
 	REQUIRE(CryptoUtils::aesGcmDecrypt(key, result, aad) == plainText);
 }
 
-// Проверяем вектор с более длинным текстом и дополнительными аутентифицируемыми данными.
+// Longer plaintext plus AAD.
 TEST_CASE("AES-GCM matches Test Case 16 (with AAD)", "[aead]")
 {
-	// bytesFromHex переводит записанные шестнадцатеричные байты в Bytes.
-	// Ключ, IV, текст и AAD здесь заданы эталонным вектором.
+	// Key, IV, plaintext and AAD all come from the vector.
 	const Bytes key = bytesFromHex(
 		"feffe9928665731c6d6a8f9467308308"
 		"feffe9928665731c6d6a8f9467308308"
@@ -75,67 +74,66 @@ TEST_CASE("AES-GCM matches Test Case 16 (with AAD)", "[aead]")
 	);
 	const Bytes expectedTag = bytesFromHex("76fc6ece0f4e1768cddf8853bb2d551b");
 
-	// Фиксированный IV позволяет сравнить результат с точным эталоном.
+	// Fixed IV again so we can compare with the vector.
 	const CryptoUtils::AeadCipherText result =
 		CryptoInternal::aesGcmEncryptWithIv(key, iv, plainText, aad);
 
-	// Проверяем шифротекст и тег, а затем убеждаемся, что те же AAD и ключ расшифровывают текст.
+	// Ciphertext and tag match, and decrypt with the same key/AAD gives the text back.
 	REQUIRE(result.cipherText == expectedCipherText);
 	REQUIRE(result.tag == expectedTag);
 	REQUIRE(CryptoUtils::aesGcmDecrypt(key, result, aad) == plainText);
 }
 
-// Проверяем обычный сценарий: случайный ключ, шифрование и последующая расшифровка.
+// Normal use: random key, encrypt, decrypt.
 TEST_CASE("AES-GCM roundtrip with random key", "[aead]")
 {
-	// Генерируем ключ правильной для AES-256 длины и задаём данные для защиты.
+	// AES-256 key + some data to protect.
 	const Bytes key = CryptoUtils::secureRandomBytes(32);
 	const Bytes plainText = bytesFromHex("00112233445566778899aabbccddeeff");
 	const Bytes aad = bytesFromHex("a0a1a2a3a4a5");
 
-	// Публичная функция сама создаёт случайный IV; расшифровываем результат тем же ключом и AAD.
+	// The public function makes its own random IV.
 	const CryptoUtils::AeadCipherText encrypted =
 		CryptoUtils::aesGcmEncrypt(key, plainText, aad);
 
-	// После полного цикла исходные байты должны восстановиться без изменений.
+	// Round trip gives the original bytes.
 	REQUIRE(CryptoUtils::aesGcmDecrypt(key, encrypted, aad) == plainText);
 }
 
-// Проверяем граничный случай: шифровать и расшифровывать нечего, но тег всё равно создаётся.
+// Edge case: nothing to encrypt, but there's still an IV and a tag.
 TEST_CASE("AES-GCM roundtrip with empty plaintext and empty AAD", "[aead]")
 {
 	const Bytes key = CryptoUtils::secureRandomBytes(32);
 	const Bytes plainText;
 	const Bytes aad;
 
-	// Даже для пустых входов формируется результат AES-GCM с IV и тегом.
 	const CryptoUtils::AeadCipherText encrypted =
 		CryptoUtils::aesGcmEncrypt(key, plainText, aad);
 
-	// Шифротекст должен остаться пустым, а расшифровка вернуть пустой plaintext.
+	// Empty ciphertext, empty plaintext back.
 	REQUIRE(encrypted.cipherText.empty());
 	REQUIRE(CryptoUtils::aesGcmDecrypt(key, encrypted, aad).empty());
 }
 
-// Проверяем, что новое шифрование того же сообщения использует новый случайный IV.
+// Encrypting the same thing twice must use a new IV each time.
 TEST_CASE("AES-GCM two encryptions of same data differ (fresh IV)", "[aead]")
 {
 	const Bytes key = CryptoUtils::secureRandomBytes(32);
 	const Bytes plainText = bytesFromHex("0102030405060708090a0b0c0d0e0f");
 	const Bytes aad = bytesFromHex("10111213");
 
-	// Шифруем одни и те же данные дважды одним ключом.
+	// Same data, same key, twice.
 	const CryptoUtils::AeadCipherText first =
 		CryptoUtils::aesGcmEncrypt(key, plainText, aad);
 	const CryptoUtils::AeadCipherText second =
 		CryptoUtils::aesGcmEncrypt(key, plainText, aad);
 
-	// Разные IV должны приводить к разным шифротекстам.
+	// Different IVs -> different ciphertexts.
 	REQUIRE(first.iv != second.iv);
 	REQUIRE(first.cipherText != second.cipherText);
 }
 
-// Проверяем, что расшифрование отвергает данные, если нарушена их подлинность.
+// Decrypt must refuse anything that was changed.
 TEST_CASE("AES-GCM decrypt rejects tampering", "[aead][negative]")
 {
 	const Bytes key = CryptoUtils::secureRandomBytes(32);
@@ -144,11 +142,11 @@ TEST_CASE("AES-GCM decrypt rejects tampering", "[aead][negative]")
 	const CryptoUtils::AeadCipherText encrypted =
 		CryptoUtils::aesGcmEncrypt(key, plainText, aad);
 
-	// Catch2 запускает каждую SECTION отдельно с заново созданным исходным шифротекстом.
+	// Catch2 runs each SECTION separately, starting from a fresh valid ciphertext.
 	SECTION("modified ciphertext")
 	{
 		CryptoUtils::AeadCipherText modified = encrypted;
-		// XOR с 1 переключает один бит: тег после этого не должен пройти проверку.
+		// flip one bit - the tag check has to fail
 		modified.cipherText[0] ^= 0x01;
 		REQUIRE_THROWS_AS(CryptoUtils::aesGcmDecrypt(key, modified, aad), CryptoException);
 	}
@@ -156,7 +154,7 @@ TEST_CASE("AES-GCM decrypt rejects tampering", "[aead][negative]")
 	SECTION("modified tag")
 	{
 		CryptoUtils::AeadCipherText modified = encrypted;
-		// Меняем один бит тега, чтобы проверить обнаружение повреждённого тега.
+		// one bit of the tag
 		modified.tag[0] ^= 0x01;
 		REQUIRE_THROWS_AS(CryptoUtils::aesGcmDecrypt(key, modified, aad), CryptoException);
 	}
@@ -164,7 +162,7 @@ TEST_CASE("AES-GCM decrypt rejects tampering", "[aead][negative]")
 	SECTION("different AAD")
 	{
 		Bytes modifiedAad = aad;
-		// AAD не шифруется, но защищается тегом; другое AAD должно вызвать отказ.
+		// AAD isn't encrypted but it is authenticated
 		modifiedAad[0] ^= 0x01;
 		REQUIRE_THROWS_AS(CryptoUtils::aesGcmDecrypt(key, encrypted, modifiedAad), CryptoException);
 	}
@@ -172,13 +170,13 @@ TEST_CASE("AES-GCM decrypt rejects tampering", "[aead][negative]")
 	SECTION("different key")
 	{
 		Bytes modifiedKey = key;
-		// Меняем один бит ключа: исходный тег больше не соответствует расшифрованию.
+		// one bit of the key
 		modifiedKey[0] ^= 0x01;
 		REQUIRE_THROWS_AS(CryptoUtils::aesGcmDecrypt(modifiedKey, encrypted, aad), CryptoException);
 	}
 }
 
-// AES-GCM использует тег длиной 16 байт; короткие и длинные теги должны отвергаться.
+// The tag is 16 bytes; shorter or longer must be rejected.
 TEST_CASE("AES-GCM decrypt rejects truncated or extended tag", "[aead][negative]")
 {
 	const Bytes key = CryptoUtils::secureRandomBytes(32);
@@ -187,17 +185,17 @@ TEST_CASE("AES-GCM decrypt rejects truncated or extended tag", "[aead][negative]
 	const CryptoUtils::AeadCipherText encrypted =
 		CryptoUtils::aesGcmEncrypt(key, plainText, aad);
 
-	// Проверяем несколько некорректных размеров, включая слишком короткие и слишком длинный.
+	// too short and too long
 	for (const std::size_t tagLength : {1, 8, 15, 17})
 	{
 		CryptoUtils::AeadCipherText malformed = encrypted;
-		// Обрезаем или расширяем копию тега, не меняя исходный корректный результат.
+		// truncate or extend a copy of the tag
 		malformed.tag.resize(tagLength);
 		REQUIRE_THROWS_AS(CryptoUtils::aesGcmDecrypt(key, malformed, aad), CryptoException);
 	}
 }
 
-// Проверяем допустимые размеры AES-256-ключа и GCM-IV на входе обеих операций.
+// Key must be 32 bytes and IV 12 bytes, for both encrypt and decrypt.
 TEST_CASE("AES-GCM rejects wrong key and IV length", "[aead][negative]")
 {
 	const Bytes key(32, 0x2a);
@@ -207,7 +205,7 @@ TEST_CASE("AES-GCM rejects wrong key and IV length", "[aead][negative]")
 	const CryptoUtils::AeadCipherText encrypted =
 		CryptoInternal::aesGcmEncryptWithIv(key, iv, plainText, aad);
 
-	// Для AES-256 ключ обязан быть 32 байта; 16 и 31 байт должны вызвать CryptoException.
+	// 16 and 31 byte keys must throw
 	for (const std::size_t keyLength : {16, 31})
 	{
 		const Bytes invalidKey(keyLength, 0x2a);
@@ -215,7 +213,7 @@ TEST_CASE("AES-GCM rejects wrong key and IV length", "[aead][negative]")
 		REQUIRE_THROWS_AS(CryptoUtils::aesGcmDecrypt(invalidKey, encrypted, aad), CryptoException);
 	}
 
-	// В этом интерфейсе IV обязан быть 12 байт; проверяем короткий и длинный варианты.
+	// 8 and 16 byte IVs must throw
 	for (const std::size_t ivLength : {8, 16})
 	{
 		const Bytes invalidIv(ivLength, 0x3b);
@@ -224,7 +222,7 @@ TEST_CASE("AES-GCM rejects wrong key and IV length", "[aead][negative]")
 			CryptoException
 		);
 
-		// Тот же неверный IV проверяем и на входе расшифрования.
+		// same bad IV on the decrypt side
 		CryptoUtils::AeadCipherText malformed = encrypted;
 		malformed.iv = invalidIv;
 		REQUIRE_THROWS_AS(CryptoUtils::aesGcmDecrypt(key, malformed, aad), CryptoException);

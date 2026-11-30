@@ -14,7 +14,7 @@
 #include <memory>
 #include <string>
 
-// Полный диалог Алисы и Боба через настоящий Signal Protocol:
+// A full Alice <-> Bob conversation through the real Signal Protocol:
 // X3DH (session_builder) + Double Ratchet (session_cipher).
 
 namespace {
@@ -26,9 +26,9 @@ namespace {
 
     Bytes text(const std::string &value) { return Bytes(value.begin(), value.end()); }
 
-    // Один участник: ключи + все четыре хранилища + контекст хранилищ + шифровальщик.
-    // Порядок полей важен: всё, на что ссылается контекст хранилищ, объявлено ДО него
-    // и поэтому уничтожается ПОСЛЕ него (теория 1.4 из 3.5b).
+    // One participant: keys + all four stores + store context + cipher.
+    // Field order matters: everything the store context points to is declared BEFORE it,
+    // so it gets destroyed AFTER it.
     struct Party
     {
         std::string name;
@@ -44,12 +44,12 @@ namespace {
         {
             identities = std::make_unique<InMemoryIdentityStore>(identity.identityKeyPair.get(), identity.registrationId);
             stores = std::make_unique<ProtocolStoreContext>(appContext(), sessions, *identities, &preKeys);
-            // Свои prekeys кладём в хранилище — так их потом найдёт session_cipher на стороне получателя.
+            // Our prekeys go into the store - that's where session_cipher finds them on the receiving side.
             stores->savePreKeys(identity);
             cipher = std::make_unique<MessageCipher>(appContext(), *stores);
         }
 
-        // Ответ «сервера» с пакетом этого участника (как в 3.4).
+        // The "server" response with this participant's bundle.
         PreKeyBundlePayload bundlePayload(bool withOneTimeKey) const
         {
             const RegisterKeysPayload uploaded = KeyBundleAdapter::toRegisterPayload(identity);
@@ -64,7 +64,7 @@ namespace {
             return response;
         }
 
-        // X3DH: начать сессию с other по его пакету (задача 3.5b).
+        // X3DH: start a session with `other` using its bundle.
         void startSessionWith(const Party &other, bool withOneTimeKey = true)
         {
             SignalPtr<session_pre_key_bundle> bundle =
@@ -87,7 +87,7 @@ namespace {
 }
 
 // =====================================================================
-// 1. Хранилище prekeys
+// 1. Prekey store
 // =====================================================================
 TEST_CASE("PreKey store follows the libsignal contracts", "[prekey_store]")
 {
@@ -96,7 +96,7 @@ TEST_CASE("PreKey store follows the libsignal contracts", "[prekey_store]")
     REQUIRE(store.user_data == &preKeys);
     REQUIRE(store.destroy_func == nullptr);
 
-    // Не нашли -> SG_ERR_INVALID_KEY_ID (а не 0, как у сессий!).
+    // Not found -> SG_ERR_INVALID_KEY_ID (not 0 like for sessions!).
     signal_buffer *record = nullptr;
     REQUIRE(store.load_pre_key(&record, 7, store.user_data) == SG_ERR_INVALID_KEY_ID);
     REQUIRE(record == nullptr);
@@ -106,14 +106,14 @@ TEST_CASE("PreKey store follows the libsignal contracts", "[prekey_store]")
     REQUIRE(store.store_pre_key(7, data.data(), data.size(), store.user_data) == SG_SUCCESS);
     REQUIRE(store.contains_pre_key(7, store.user_data) == 1);
 
-    // Нашли -> SG_SUCCESS (0) и новый буфер.
+    // Found -> SG_SUCCESS (0) and a new buffer.
     REQUIRE(store.load_pre_key(&record, 7, store.user_data) == SG_SUCCESS);
     std::unique_ptr<signal_buffer, decltype(&signal_buffer_bzero_free)> loaded(record, signal_buffer_bzero_free);
     REQUIRE(Bytes(signal_buffer_data(loaded.get()), signal_buffer_data(loaded.get()) + signal_buffer_len(loaded.get())) == data);
 
     REQUIRE(store.remove_pre_key(7, store.user_data) == SG_SUCCESS);
     REQUIRE(store.contains_pre_key(7, store.user_data) == 0);
-    // Удалить несуществующий — тоже успех.
+    // Removing something that isn't there is also a success.
     REQUIRE(store.remove_pre_key(7, store.user_data) == SG_SUCCESS);
 }
 
@@ -128,7 +128,7 @@ TEST_CASE("Signed prekeys are kept separately from one-time prekeys", "[prekey_s
     REQUIRE(signedStore.store_signed_pre_key(1, data.data(), data.size(), signedStore.user_data) == SG_SUCCESS);
     REQUIRE(signedStore.contains_signed_pre_key(1, signedStore.user_data) == 1);
 
-    // Номер 1 у signed prekey и номер 1 у одноразового — РАЗНЫЕ ключи.
+    // Signed prekey #1 and one-time prekey #1 are DIFFERENT keys.
     REQUIRE(oneTime.contains_pre_key(1, oneTime.user_data) == 0);
     REQUIRE(preKeys.signedPreKeyCount() == 1);
     REQUIRE(preKeys.preKeyCount() == 0);
@@ -143,7 +143,7 @@ TEST_CASE("savePreKeys puts the generated keys into the store", "[prekey_store]"
 }
 
 // =====================================================================
-// 2. Диалог
+// 2. Conversation
 // =====================================================================
 TEST_CASE("Alice and Bob exchange messages end-to-end", "[cipher]")
 {
@@ -153,25 +153,25 @@ TEST_CASE("Alice and Bob exchange messages end-to-end", "[cipher]")
 
     alice.startSessionWith(bob);
 
-    // Первое сообщение Алисы — особое: PreKeyWhisperMessage (тип 3).
+    // Alice's first message is special: a PreKeySignalMessage (type 3).
     const EncryptedMessage first = alice.send(bob, "Hi Bob!");
     REQUIRE(first.type == MessageCipher::kPreKeyMessage);
     REQUIRE(first.body != text("Hi Bob!"));
 
-    // У Боба сессии ещё нет — её создаст расшифровка первого сообщения.
+    // Bob has no session yet - decrypting the first message creates it.
     REQUIRE_FALSE(bob.stores->hasSession("alice", 1));
     REQUIRE(bob.receive(alice, first) == "Hi Bob!");
     REQUIRE(bob.stores->hasSession("alice", 1));
 
-    // Одноразовый prekey, которым воспользовалась Алиса, у Боба удалён.
+    // The one-time prekey Alice used is gone from Bob's store.
     REQUIRE(bob.preKeys.preKeyCount() == 2);
 
-    // Ответ Боба — уже обычное сообщение (тип 2).
+    // Bob's reply is already a normal message (type 2).
     const EncryptedMessage reply = bob.send(alice, "Hi Alice!");
     REQUIRE(reply.type == MessageCipher::kSignalMessage);
     REQUIRE(alice.receive(bob, reply) == "Hi Alice!");
 
-    // Получив ответ, Алиса тоже переходит на обычные сообщения.
+    // After getting a reply, Alice switches to normal messages too.
     const EncryptedMessage next = alice.send(bob, "How are you?");
     REQUIRE(next.type == MessageCipher::kSignalMessage);
     REQUIRE(bob.receive(alice, next) == "How are you?");
@@ -186,13 +186,13 @@ TEST_CASE("Session works without a one-time prekey", "[cipher]")
     alice.startSessionWith(bob, false);
     const EncryptedMessage first = alice.send(bob, "no one-time key");
     REQUIRE(bob.receive(alice, first) == "no one-time key");
-    // Одноразовый ключ Боба не тронут.
+    // Bob's one-time prekey wasn't touched.
     REQUIRE(bob.preKeys.preKeyCount() == 1);
 }
 
 TEST_CASE("Every message has a different ciphertext", "[cipher]")
 {
-    // Double Ratchet: каждое сообщение шифруется НОВЫМ ключом.
+    // Double Ratchet: every message is encrypted with a NEW key.
     KeyGenerationService generator(appContext());
     Party alice("alice", generator, 1);
     Party bob("bob", generator, 1);
@@ -220,7 +220,7 @@ TEST_CASE("Messages delivered out of order are still decrypted", "[cipher]")
 
     const EncryptedMessage second = alice.send(bob, "2");
     const EncryptedMessage third = alice.send(bob, "3");
-    // Третье пришло раньше второго.
+    // The third one arrives before the second.
     REQUIRE(bob.receive(alice, third) == "3");
     REQUIRE(bob.receive(alice, second) == "2");
 }
@@ -240,7 +240,7 @@ TEST_CASE("Replayed message is rejected", "[cipher][security]")
     const EncryptedMessage message = alice.send(bob, "pay 100");
     REQUIRE(bob.receive(alice, message) == "pay 100");
 
-    // Атакующий отправляет то же сообщение ещё раз.
+    // An attacker sends the same message again.
     try
     {
         bob.receive(alice, message);
@@ -265,7 +265,7 @@ TEST_CASE("Tampered message is rejected", "[cipher][security]")
     REQUIRE(alice.receive(bob, reply) == "ok");
 
     EncryptedMessage tampered = alice.send(bob, "secret");
-    // Портим байт в середине (внутри шифротекста), MAC в конце не сойдётся.
+    // Flip a byte in the middle (inside the ciphertext); the MAC at the end won't match.
     tampered.body[tampered.body.size() / 2] ^= 0x01;
     REQUIRE_THROWS_AS(bob.receive(alice, tampered), SignalException);
 }
@@ -279,9 +279,9 @@ TEST_CASE("Third party cannot decrypt", "[cipher][security]")
     alice.startSessionWith(bob);
 
     const EncryptedMessage first = alice.send(bob, "for Bob only");
-    // Ева перехватила сообщение (например, на сервере), но её ключей там нет.
+    // Eve got hold of the message (say, on the server), but she doesn't have the keys.
     REQUIRE_THROWS_AS(eve.receive(alice, first), SignalException);
-    // А Боб — читает.
+    // Bob can read it.
     REQUIRE(bob.receive(alice, first) == "for Bob only");
 }
 
@@ -291,7 +291,7 @@ TEST_CASE("MessageCipher rejects bad arguments", "[cipher][negative]")
     Party alice("alice", generator, 1);
     Party bob("bob", generator, 1);
 
-    // Без сессии шифровать нельзя.
+    // No session, no encryption.
     try
     {
         alice.send(bob, "too early");

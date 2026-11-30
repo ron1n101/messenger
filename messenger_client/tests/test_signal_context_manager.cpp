@@ -6,7 +6,7 @@
 #include <type_traits>
 
 namespace {
-    // Пара ключей libsignal освобождается через signal_type_unref (как в test_signal_provider.cpp).
+    // libsignal key pairs are freed with signal_type_unref.
     struct SignalUnref
     {
         void operator()(void *object) const
@@ -17,15 +17,15 @@ namespace {
     using EcKeyPairPtr = std::unique_ptr<ec_key_pair, SignalUnref>;
 }
 
-// Каждый тест сам вызывает initialize: ctest запускает каждый тест отдельным процессом,
-// и полагаться на то, что «предыдущий тест уже инициализировал», нельзя.
+// Every test calls initialize() itself: ctest runs each test in its own process,
+// so we can't count on a previous test having done it.
 
 TEST_CASE("SignalContextManager is a singleton", "[context_manager]")
 {
-    // Два вызова instance() возвращают один и тот же объект (один адрес).
+    // instance() always returns the same object.
     REQUIRE(&SignalContextManager::instance() == &SignalContextManager::instance());
 
-    // Копировать синглтон нельзя — проверяется при компиляции.
+    // not copyable - checked at compile time
     static_assert(!std::is_copy_constructible_v<SignalContextManager>);
     static_assert(!std::is_copy_assignable_v<SignalContextManager>);
 }
@@ -39,7 +39,7 @@ TEST_CASE("SignalContextManager initialize is idempotent", "[context_manager]")
     signal_context *first = manager.rawContext();
     REQUIRE(first != nullptr);
 
-    // Повторный вызов не создаёт новый контекст.
+    // calling it again doesn't create a new context
     REQUIRE(manager.initialize());
     REQUIRE(manager.rawContext() == first);
 
@@ -51,14 +51,14 @@ TEST_CASE("SignalContextManager context has our crypto provider", "[context_mana
     SignalContextManager &manager = SignalContextManager::instance();
     REQUIRE(manager.initialize());
 
-    // Генерация ключей вызывает наш randomFunc. Если провайдер не зарегистрирован,
-    // библиотека упадёт на assert (как было с пропущенным random_func в 2.9.5).
+    // Generating keys calls our random callback. Without a registered provider
+    // libsignal would hit an assert.
     ec_key_pair *raw = nullptr;
     REQUIRE(curve_generate_key_pair(manager.rawContext(), &raw) == SG_SUCCESS);
     EcKeyPairPtr keyPair(raw);
     REQUIRE(keyPair != nullptr);
 
-    // Ключ освобождаем ДО shutdown: он создан в этом контексте.
+    // free the key BEFORE shutdown, it belongs to this context
     keyPair.reset();
     manager.shutdown();
 }
@@ -72,10 +72,10 @@ TEST_CASE("SignalContextManager shutdown is safe and allows re-initialization", 
     REQUIRE_FALSE(manager.isInitialized());
     REQUIRE(manager.rawContext() == nullptr);
 
-    // Повторный shutdown ничего не ломает.
+    // a second shutdown is harmless
     REQUIRE_NOTHROW(manager.shutdown());
 
-    // После shutdown можно инициализировать заново.
+    // and we can initialize again afterwards
     REQUIRE(manager.initialize());
     REQUIRE(manager.rawContext() != nullptr);
 

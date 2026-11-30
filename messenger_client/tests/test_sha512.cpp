@@ -13,7 +13,7 @@ namespace {
         "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
         "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
 
-    // По образцу твоих тестов из 2.9.2/2.9.3: освобождает буфер даже при упавшем REQUIRE.
+    // frees the buffer even if a REQUIRE fails
     using SignalBufferPtr = std::unique_ptr<signal_buffer, decltype(&signal_buffer_free)>;
 
     struct Sha512ContextDeleter
@@ -34,20 +34,20 @@ namespace {
 }
 
 // =====================================================================
-// Часть A: sha512 и класс Sha512
+// Part A: sha512 and the Sha512 class
 // =====================================================================
 
 TEST_CASE("SHA-512 matches FIPS 180-2 vectors", "[sha512]")
 {
     REQUIRE(CryptoUtils::sha512(bytesFromString("abc")) == kAbcHash);
 
-    // Пустой вход.
+    // Empty input.
     const Bytes emptyHash = bytesFromHex(
         "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce"
         "47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e");
     REQUIRE(CryptoUtils::sha512(Bytes{}) == emptyHash);
 
-    // 112 байт — переход через границу блока.
+    // 112 bytes - crosses the block boundary.
     const Bytes twoBlockInput = bytesFromString(
         "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmn"
         "hijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu");
@@ -70,23 +70,23 @@ TEST_CASE("Sha512 in pieces equals one-shot", "[sha512]")
     REQUIRE(hasher.final() == kAbcHash);
 }
 
-// ГЛАВНЫЙ тест задачи: повторное использование после final.
+// The important one: reusing the object after final().
 TEST_CASE("Sha512 can be reused after final", "[sha512]")
 {
     const Bytes abc = bytesFromString("abc");
     CryptoUtils::Sha512 hasher;
 
-    // Три круга подряд на ОДНОМ объекте — как в цикле fingerprint.c.
+    // Three rounds on ONE object, the same way libsignal's fingerprint.c does it.
     for (int round = 0; round < 3; ++round)
     {
         hasher.update(abc.data(), abc.size());
         REQUIRE(hasher.final() == kAbcHash);
     }
-    // Если забыть restart() в final(), второй круг даст другой результат и тест упадёт.
+    // Without restart() in final() the second round would give a different result.
 }
 
 // =====================================================================
-// Часть B: коллбэки моста
+// Part B: bridge callbacks
 // =====================================================================
 
 TEST_CASE("Bridge SHA-512 callbacks work and reuse the context", "[sha512][bridge]")
@@ -98,7 +98,7 @@ TEST_CASE("Bridge SHA-512 callbacks work and reuse the context", "[sha512][bridg
 
     const Bytes abc = bytesFromString("abc");
 
-    // Два круга на одном контексте — как это делает libsignal.
+    // Two rounds on one context, like libsignal does.
     for (int round = 0; round < 2; ++round)
     {
         REQUIRE(SignalBridge::sha512UpdateFunc(contextGuard.get(), abc.data(), abc.size(), nullptr) == SG_SUCCESS);
@@ -114,7 +114,7 @@ TEST_CASE("Bridge SHA-512 callbacks work and reuse the context", "[sha512][bridg
 
 TEST_CASE("Bridge SHA-512 callbacks handle bad arguments", "[sha512][bridge][negative]")
 {
-    // По образцу твоего теста "Bridge HMAC callbacks handle bad arguments".
+    // Bad arguments must not crash.
     REQUIRE_NOTHROW(SignalBridge::sha512CleanupFunc(nullptr, nullptr));
     REQUIRE(SignalBridge::sha512InitFunc(nullptr, nullptr) == SG_ERR_INVAL);
 

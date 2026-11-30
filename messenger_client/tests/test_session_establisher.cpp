@@ -20,8 +20,8 @@ namespace {
         return SignalContextManager::instance().rawContext();
     }
 
-    // Пакет Боба «как с сервера»: то, что Боб загрузил при регистрации (3.4),
-    // превращённое обратно в ответ сервера.
+    // Bob's bundle "as it comes from the server": what Bob uploaded at registration,
+    // turned back into a server response.
     PreKeyBundlePayload bobBundlePayload(const GeneratedIdentity &bob, bool withOneTimeKey)
     {
         const RegisterKeysPayload uploaded = KeyBundleAdapter::toRegisterPayload(bob);
@@ -37,9 +37,9 @@ namespace {
         return response;
     }
 
-    // Всё, что нужно Алисе: её ключи, хранилища и контекст хранилищ.
-    // Порядок полей важен: хранилища объявлены РАНЬШЕ контекста, поэтому
-    // уничтожатся ПОЗЖЕ него (поля уничтожаются в обратном порядке).
+    // Everything Alice needs: her keys, stores and the store context.
+    // Field order matters: the stores are declared BEFORE the context, so they
+    // get destroyed AFTER it (members are destroyed in reverse order).
     struct AliceSide
     {
         GeneratedIdentity identity;
@@ -70,7 +70,7 @@ TEST_CASE("Alice establishes a session from Bob's bundle", "[session]")
     SessionEstablisher establisher(appContext(), *alice.stores);
     REQUIRE_NOTHROW(establisher.establishSession("bob", 1, bundle.get()));
 
-    // Сессия появилась и лежит в НАШЕМ хранилище сессий.
+    // The session exists and it's in OUR session store.
     REQUIRE(alice.stores->hasSession("bob", 1));
     REQUIRE(alice.sessions.size() == 1);
 }
@@ -95,7 +95,7 @@ TEST_CASE("Bundle with a forged signed prekey signature is rejected", "[session]
     AliceSide alice(generator);
     const GeneratedIdentity bob = generator.generateNewIdentity(1);
 
-    // «Сервер» подменил подпись: меняем один бит.
+    // The "server" tampered with the signature: flip one bit.
     PreKeyBundlePayload forged = bobBundlePayload(bob, true);
     Bytes signature = CryptoUtils::base64Decode(forged.signedPreKey.signature);
     signature[0] ^= 0x01;
@@ -114,14 +114,14 @@ TEST_CASE("Bundle with a forged signed prekey signature is rejected", "[session]
         REQUIRE(error.code() == SG_ERR_INVALID_KEY);
     }
 
-    // Никакой сессии не создано.
+    // No session was created.
     REQUIRE_FALSE(alice.stores->hasSession("bob", 1));
     REQUIRE(alice.sessions.size() == 0);
 }
 
 TEST_CASE("Bundle with a substituted signed prekey is rejected", "[session][security]")
 {
-    // «Сервер» подсовывает СВОЙ signed prekey, но не может подписать его ключом Боба.
+    // The "server" slips in ITS OWN signed prekey, but it can't sign it with Bob's key.
     KeyGenerationService generator(appContext());
     AliceSide alice(generator);
     const GeneratedIdentity bob = generator.generateNewIdentity(1);
@@ -146,12 +146,12 @@ TEST_CASE("Changed identity key of a known contact is not trusted", "[session][s
 
     SessionEstablisher establisher(appContext(), *alice.stores);
 
-    // Первая встреча с Бобом: доверяем (TOFU), ключ Боба запомнен.
+    // First contact with Bob: trusted (TOFU), Bob's key is remembered.
     SignalPtr<session_pre_key_bundle> realBundle =
         KeyBundleAdapter::toSessionPreKeyBundle(bobBundlePayload(bob, false), appContext());
     establisher.establishSession("bob", 1, realBundle.get());
 
-    // Позже под именем "bob" приходит пакет с ДРУГИМ ключом личности.
+    // Later a bundle with a DIFFERENT identity key shows up under the name "bob".
     SignalPtr<session_pre_key_bundle> impostorBundle =
         KeyBundleAdapter::toSessionPreKeyBundle(bobBundlePayload(impostor, false), appContext());
 

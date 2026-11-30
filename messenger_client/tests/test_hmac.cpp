@@ -13,7 +13,7 @@ TEST_CASE("HMAC-SHA256 matches RFC 4231 Test Case 1", "[hmac]")
     const Bytes key(20, 0x0b);
     const Bytes data = bytesFromString("Hi There");
     const Bytes expected = bytesFromHex("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
-    // ЗАДАНИЕ: expected = b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7
+    // expected = b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7
     REQUIRE(CryptoUtils::hmacSha256(key, data) == expected);
 }
 
@@ -37,23 +37,23 @@ TEST_CASE("HMAC-SHA256 matches RFC 4231 Test Case 3", "[hmac]")
 
 TEST_CASE("HMAC-SHA256 matches RFC 4231 Test Case 4", "[hmac]")
 {
-    // Собираем ключ из последовательных байтов: 0x01, 0x02, ..., 0x19.
+    // Key: 0x01, 0x02, ..., 0x19.
     Bytes key;
     for (int value = 0x01; value <= 0x19; ++value)
     {
         key.push_back(static_cast<Bytes::value_type>(value));
     }
 
-    // Входное сообщение состоит из 50 одинаковых байтов 0xcd.
+    // 50 bytes of 0xcd.
     const Bytes data(50, 0xcd);
 
-    // Эталонный HMAC-SHA256 из RFC 4231, Test Case 4.
+    // Expected HMAC-SHA256 from RFC 4231, Test Case 4.
     const Bytes expected = bytesFromHex(
         "82558a389a443c0ea4cc819899f2083a"
         "85f0faa3e578f8077a2e3ff46729665b"
     );
 
-    // Сравниваем результат реализации с эталонным 32-байтовым HMAC.
+    // compare with the 32-byte reference
     REQUIRE(CryptoUtils::hmacSha256(key, data) == expected);
 }
 
@@ -79,14 +79,12 @@ TEST_CASE("HMAC-SHA256 matches RFC 4231 Test Case 7", "[hmac]")
 
 TEST_CASE("HMAC-SHA256 with empty key and data works", "[hmac][edge]")
 {
-    // key пустой, data = "abc"
+    // empty key, data = "abc"
     const Bytes key;
     const Bytes data = bytesFromString("abc");
     const Bytes expected = bytesFromHex("fd7adb152c05ef80dccf50a1fa4c05d5a3ec6da95575fc312ae7c5d091836351");
     REQUIRE(CryptoUtils::hmacSha256(key, data) == expected);
     // expected = fd7adb152c05ef80dccf50a1fa4c05d5a3ec6da95575fc312ae7c5d091836351
-    // ЗАДАНИЕ: добавь ещё случай, где пустой data.
-    //          Эталон посчитай сам в Python: hmac.new(b"k", b"", hashlib.sha256).hexdigest()
 }
 
 TEST_CASE("HMAC-SHA256 verify", "[hmac][negative]")
@@ -101,7 +99,7 @@ TEST_CASE("HMAC-SHA256 verify", "[hmac][negative]")
     }
     
     SECTION("modified data rejected")  
-    {   // { /* измени бит data -> REQUIRE_FALSE */ }
+    {// { flip a bit of the data -> must fail }
         Bytes modifiedData = data;
         modifiedData[0] ^= 0x01;
         REQUIRE_FALSE(CryptoUtils::hmacSha256Verify(key, modifiedData, mac));
@@ -109,7 +107,7 @@ TEST_CASE("HMAC-SHA256 verify", "[hmac][negative]")
     
     
     SECTION("modified mac rejected")   
-    {   // { /* измени бит mac -> REQUIRE_FALSE */ }
+    {// { flip a bit of the MAC -> must fail }
         Bytes modifiedMac = mac;
         modifiedMac[0] ^= 0x01;
         REQUIRE_FALSE(CryptoUtils::hmacSha256Verify(key, data, modifiedMac));
@@ -117,14 +115,14 @@ TEST_CASE("HMAC-SHA256 verify", "[hmac][negative]")
     
     
     SECTION("different key rejected")
-    {// { /* другой ключ -> REQUIRE_FALSE */ }
+    {// { another key -> must fail }
         const Bytes anotherKey = bytesFromString("another secret");
         REQUIRE_FALSE(CryptoUtils::hmacSha256Verify(anotherKey, data, mac));
     }
     
     
     SECTION("wrong length rejected")   
-    {// { /* mac.resize(31) и mac.resize(33) -> REQUIRE_FALSE */ }
+    {// { MAC of length 31 and 33 -> must fail }
         Bytes shortMac = mac;
         shortMac.resize(31);
         REQUIRE_FALSE(CryptoUtils::hmacSha256Verify(key, data, shortMac));

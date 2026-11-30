@@ -25,7 +25,7 @@ namespace {
 
     Bytes bytesFromString(const std::string &text) { return Bytes(text.begin(), text.end()); }
 
-    // Публичный ключ -> 33 байта (для сравнения с тем, что пришло через base64).
+    // Public key -> 33 bytes (to compare with what came back through base64).
     Bytes serializePublicKey(const ec_public_key *key)
     {
         signal_buffer *raw = nullptr;
@@ -35,8 +35,8 @@ namespace {
         return Bytes(begin, begin + signal_buffer_len(buffer.get()));
     }
 
-    // «Сервер понарошку»: из того, что Боб загрузил при регистрации,
-    // собирает ответ для Алисы — как это будет делать настоящий сервер в Фазе 5.
+    // A fake "server": builds the response Alice would get from what Bob
+    // uploaded at registration - the same thing the real server does.
     PreKeyBundlePayload simulateServerResponse(const RegisterKeysPayload &uploaded, bool withOneTimeKey)
     {
         PreKeyBundlePayload response;
@@ -53,7 +53,7 @@ namespace {
 }
 
 // =====================================================================
-// 1. Base64 — эталоны из RFC 4648, раздел 10
+// 1. Base64 - test vectors from RFC 4648, section 10
 // =====================================================================
 TEST_CASE("base64Encode matches RFC 4648 test vectors", "[base64]")
 {
@@ -76,7 +76,7 @@ TEST_CASE("base64Encode matches RFC 4648 test vectors", "[base64]")
 
 TEST_CASE("base64 round-trips binary data including zeros and 0xFF", "[base64]")
 {
-    // Все 256 значений байта: проверка, что «невидимые» байты не теряются.
+    // All 256 byte values, so nothing "invisible" gets lost.
     Bytes allBytes(256);
     for (size_t i = 0; i < allBytes.size(); ++i)
     {
@@ -84,23 +84,23 @@ TEST_CASE("base64 round-trips binary data including zeros and 0xFF", "[base64]")
     }
     REQUIRE(CryptoUtils::base64Decode(CryptoUtils::base64Encode(allBytes)) == allBytes);
 
-    // Без переносов строк: ключ уходит в JSON одной строкой.
+    // No line breaks: keys go into JSON as a single line.
     const std::string encoded = CryptoUtils::base64Encode(allBytes);
     REQUIRE(encoded.find('\n') == std::string::npos);
 }
 
 TEST_CASE("base64Decode rejects malformed input", "[base64][negative]")
 {
-    REQUIRE_THROWS_AS(CryptoUtils::base64Decode("Zm9"), CryptoException);        // длина не кратна 4
-    REQUIRE_THROWS_AS(CryptoUtils::base64Decode("Zm9v!"), CryptoException);      // длина 5
-    REQUIRE_THROWS_AS(CryptoUtils::base64Decode("Zm!v"), CryptoException);       // недопустимый символ
-    REQUIRE_THROWS_AS(CryptoUtils::base64Decode("Zm 9"), CryptoException);       // пробел внутри
-    REQUIRE_THROWS_AS(CryptoUtils::base64Decode("Z=9v"), CryptoException);       // '=' не в конце
-    REQUIRE_THROWS_AS(CryptoUtils::base64Decode("Zm9v\nZm9v"), CryptoException); // перенос строки
+    REQUIRE_THROWS_AS(CryptoUtils::base64Decode("Zm9"), CryptoException);        // length not a multiple of 4
+    REQUIRE_THROWS_AS(CryptoUtils::base64Decode("Zm9v!"), CryptoException);      // length 5
+    REQUIRE_THROWS_AS(CryptoUtils::base64Decode("Zm!v"), CryptoException);       // invalid character
+    REQUIRE_THROWS_AS(CryptoUtils::base64Decode("Zm 9"), CryptoException);       // space inside
+    REQUIRE_THROWS_AS(CryptoUtils::base64Decode("Z=9v"), CryptoException);       // '=' not at the end
+    REQUIRE_THROWS_AS(CryptoUtils::base64Decode("Zm9v\nZm9v"), CryptoException); // line break
 }
 
 // =====================================================================
-// 2. Публичный ключ <-> base64
+// 2. Public key <-> base64
 // =====================================================================
 TEST_CASE("Public key survives base64 round-trip", "[keybundle]")
 {
@@ -109,7 +109,7 @@ TEST_CASE("Public key survives base64 round-trip", "[keybundle]")
     const ec_public_key *original = ratchet_identity_key_pair_get_public(identity.get());
 
     const std::string encoded = KeyBundleAdapter::encodePublicKey(original);
-    // 33 байта -> 44 символа base64 (33 делится на 3, поэтому без '=').
+    // 33 bytes -> 44 base64 chars (33 divides by 3, so no '=').
     REQUIRE(encoded.size() == 44);
 
     SignalPtr<ec_public_key> decoded = KeyBundleAdapter::decodePublicKey(encoded, appContext());
@@ -118,25 +118,25 @@ TEST_CASE("Public key survives base64 round-trip", "[keybundle]")
 
 TEST_CASE("decodePublicKey rejects wrong length and wrong key type", "[keybundle][negative]")
 {
-    // 32 байта вместо 33 — нет байта типа.
+    // 32 bytes instead of 33 - the type byte is missing.
     const std::string tooShort = CryptoUtils::base64Encode(Bytes(32, 0x01));
     REQUIRE_THROWS_AS(KeyBundleAdapter::decodePublicKey(tooShort, appContext()), CryptoException);
 
-    // 33 байта, но первый байт не 0x05.
+    // 33 bytes, but the first one isn't 0x05.
     Bytes wrongType(33, 0x01);
     wrongType[0] = 0x07;
     REQUIRE_THROWS_AS(KeyBundleAdapter::decodePublicKey(CryptoUtils::base64Encode(wrongType), appContext()),
                       CryptoException);
 
-    // Не base64.
+    // Not base64.
     REQUIRE_THROWS_AS(KeyBundleAdapter::decodePublicKey("not base64!", appContext()), CryptoException);
 
-    // encodePublicKey без ключа.
+    // encodePublicKey with no key.
     REQUIRE_THROWS_AS(KeyBundleAdapter::encodePublicKey(nullptr), CryptoException);
 }
 
 // =====================================================================
-// 3. Ключи для регистрации
+// 3. Registration keys
 // =====================================================================
 TEST_CASE("toRegisterPayload carries every public key, id and signature", "[keybundle]")
 {
@@ -145,14 +145,14 @@ TEST_CASE("toRegisterPayload carries every public key, id and signature", "[keyb
 
     const RegisterKeysPayload payload = KeyBundleAdapter::toRegisterPayload(identity);
 
-    // Ключ личности: тот же, что в identity.
+    // Identity key: the same one as in identity.
     SignalPtr<ec_public_key> identityKey = KeyBundleAdapter::decodePublicKey(payload.identityKeyPublic, appContext());
     REQUIRE(ec_public_key_compare(identityKey.get(),
                                   ratchet_identity_key_pair_get_public(identity.identityKeyPair.get())) == 0);
 
     REQUIRE(payload.registrationId == identity.registrationId);
 
-    // Signed prekey: id, публичный ключ и подпись.
+    // Signed prekey: id, public key and signature.
     const session_signed_pre_key *signedPreKey = identity.signedPreKey.get();
     REQUIRE(payload.signedPreKey.keyId == session_signed_pre_key_get_id(signedPreKey));
     SignalPtr<ec_public_key> signedPublic =
@@ -163,14 +163,14 @@ TEST_CASE("toRegisterPayload carries every public key, id and signature", "[keyb
     const Bytes signature = CryptoUtils::base64Decode(payload.signedPreKey.signature);
     REQUIRE(signature.size() == 64);
 
-    // Главное: подпись, пришедшая через base64, проверяется ключом личности, пришедшим через base64.
-    // Ровно так сделает собеседник, получив наш пакет с сервера.
+    // The important part: the signature that went through base64 verifies with the identity key
+    // that also went through base64. That's exactly what the peer does with our bundle.
     const Bytes signedMessage = serializePublicKey(signedPublic.get());
     REQUIRE(curve_verify_signature(identityKey.get(),
                                    signedMessage.data(), signedMessage.size(),
                                    signature.data(), signature.size()) == 1);
 
-    // Одноразовые prekeys: все пять, с правильными id и уникальными ключами.
+    // One-time prekeys: all five, with the right ids and unique keys.
     REQUIRE(payload.oneTimePreKeys.size() == 5);
     std::set<std::string> uniqueKeys;
     for (size_t i = 0; i < payload.oneTimePreKeys.size(); ++i)
@@ -187,7 +187,7 @@ TEST_CASE("toRegisterPayload contains no private key material", "[keybundle][sec
     const GeneratedIdentity identity = service.generateNewIdentity(1);
     const RegisterKeysPayload payload = KeyBundleAdapter::toRegisterPayload(identity);
 
-    // Сериализуем приватный ключ личности и убеждаемся, что его base64 нигде не встречается.
+    // Serialize the private identity key and make sure its base64 shows up nowhere.
     signal_buffer *raw = nullptr;
     REQUIRE(ec_private_key_serialize(&raw, ratchet_identity_key_pair_get_private(identity.identityKeyPair.get()))
             == SG_SUCCESS);
@@ -203,12 +203,12 @@ TEST_CASE("toRegisterPayload contains no private key material", "[keybundle][sec
 
 TEST_CASE("toRegisterPayload rejects an incomplete identity", "[keybundle][negative]")
 {
-    GeneratedIdentity empty;   // все указатели пустые
+    GeneratedIdentity empty;   // all pointers empty
     REQUIRE_THROWS_AS(KeyBundleAdapter::toRegisterPayload(empty), CryptoException);
 }
 
 // =====================================================================
-// 4. Ответ сервера -> session_pre_key_bundle библиотеки
+// 4. Server response -> libsignal session_pre_key_bundle
 // =====================================================================
 TEST_CASE("Server response becomes a libsignal pre-key bundle", "[keybundle]")
 {
@@ -232,7 +232,7 @@ TEST_CASE("Server response becomes a libsignal pre-key bundle", "[keybundle]")
                 ec_key_pair_get_public(session_signed_pre_key_get_key_pair(bob.signedPreKey.get()))) == 0);
     REQUIRE(signal_buffer_len(session_pre_key_bundle_get_signed_pre_key_signature(bundle.get())) == 64);
 
-    // Одноразовый ключ — первый из загруженных.
+    // The one-time prekey is the first one uploaded.
     REQUIRE(session_pre_key_bundle_get_pre_key_id(bundle.get()) == uploaded.oneTimePreKeys.front().keyId);
     REQUIRE(ec_public_key_compare(
                 session_pre_key_bundle_get_pre_key(bundle.get()),
@@ -241,7 +241,7 @@ TEST_CASE("Server response becomes a libsignal pre-key bundle", "[keybundle]")
 
 TEST_CASE("Pre-key bundle can be built without a one-time prekey", "[keybundle][edge]")
 {
-    // Когда одноразовые ключи у Боба на сервере закончились, сервер присылает пакет без них.
+    // When Bob runs out of one-time prekeys, the server sends a bundle without one.
     KeyGenerationService service(appContext());
     const GeneratedIdentity bob = service.generateNewIdentity(1);
     const PreKeyBundlePayload response =
@@ -260,15 +260,15 @@ TEST_CASE("toSessionPreKeyBundle rejects broken server data", "[keybundle][negat
     const PreKeyBundlePayload good = simulateServerResponse(KeyBundleAdapter::toRegisterPayload(bob), true);
 
     PreKeyBundlePayload badIdentity = good;
-    badIdentity.identityKey = "AAAA";   // валидный base64, но не ключ
+    badIdentity.identityKey = "AAAA";   // valid base64, but not a key
     REQUIRE_THROWS_AS(KeyBundleAdapter::toSessionPreKeyBundle(badIdentity, appContext()), CryptoException);
 
     PreKeyBundlePayload badSignature = good;
-    badSignature.signedPreKey.signature = "%%%%";   // не base64
+    badSignature.signedPreKey.signature = "%%%%";   // not base64
     REQUIRE_THROWS_AS(KeyBundleAdapter::toSessionPreKeyBundle(badSignature, appContext()), CryptoException);
 
     PreKeyBundlePayload badOneTime = good;
-    badOneTime.oneTimePreKey->publicKey = "Zm9v";   // 3 байта, не ключ
+    badOneTime.oneTimePreKey->publicKey = "Zm9v";   // 3 bytes, not a key
     REQUIRE_THROWS_AS(KeyBundleAdapter::toSessionPreKeyBundle(badOneTime, appContext()), CryptoException);
 
     REQUIRE_THROWS_AS(KeyBundleAdapter::toSessionPreKeyBundle(good, nullptr), CryptoException);
