@@ -62,6 +62,8 @@ if (Qt6_FOUND)
         src/app/i18n.h
         src/net/json_codec.cpp
         src/net/json_codec.h
+        src/net/api_client.cpp
+        src/net/api_client.h
         src/net/ws_client.cpp
         src/net/ws_client.h
     )
