@@ -78,6 +78,10 @@ async def websocket_endpoint(websocket: WebSocket, token: str = "", db: AsyncSes
             log_delivered(user.username, str(message.id), True, from_queue=True)
 
         while True:
+            # Give the pooled database connection back while we wait for the client. An online
+            # user who isn't sending anything must not hold one: the pool is small (15 by
+            # default), and the 16th user would hang on connect.
+            await db.close()
             raw = await websocket.receive_json()
             if not isinstance(raw, dict):
                 await _send_error(websocket, "Message must be a JSON object")
