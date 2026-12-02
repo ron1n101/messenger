@@ -27,7 +27,7 @@ public:
     using Callback = std::function<void(const Response &)>;
 
     // POST /auth/register. On success keeps the access and refresh tokens.
-// status: HTTP error code (409 = name taken), 0 = server unreachable.
+    // status: HTTP error code (409 = name taken), 0 = server unreachable.
     void registerUser(const QJsonObject &request, std::function<void(const QString &error, int status)> done);
 
     // GET /users/{username}: does this user exist?

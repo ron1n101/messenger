@@ -126,7 +126,7 @@ private:
     QHash<QString, QString> m_serverToLocal;    // server queue id -> local id
 
     // Member order matters: everything the stores and the cipher point to is declared
-// before them, so it gets destroyed after them.
+    // before them, so it gets destroyed after them.
     GeneratedIdentity m_identity;
     InMemorySessionStore m_sessions;
     InMemoryPreKeyStore m_preKeys;

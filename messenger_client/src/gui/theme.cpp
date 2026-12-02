@@ -73,7 +73,7 @@ namespace {
         }
 
         // Reads "x y". C++ doesn't define the order function arguments are evaluated in, so
-// QPointF(number(), number()) could read y before x (GCC does!) - read them one by one.
+        // QPointF(number(), number()) could read y before x (GCC does!) - read them one by one.
         QPointF pair()
         {
             const qreal x = number();

@@ -25,8 +25,8 @@ namespace {
     }
 
     // Tail of the base64 for the log. Type 3 messages all start the same (key header),
-// but the end (ciphertext + MAC) is unique, and the server logs the full ciphertext,
-// so this is enough to match a client line with a server line.
+    // but the end (ciphertext + MAC) is unique, and the server logs the full ciphertext,
+    // so this is enough to match a client line with a server line.
     QString preview(const Bytes &body)
     {
         const QString b64 = QString::fromStdString(CryptoUtils::base64Encode(body));
@@ -41,8 +41,8 @@ namespace {
     }
 
     // Where the actual AES-CBC ciphertext sits. In a SignalMessage it's the last field right
-// before the 8-byte MAC. A PreKeySignalMessage wraps a SignalMessage, so we find the inner
-// one first. Returns the index of the last ciphertext byte.
+    // before the 8-byte MAC. A PreKeySignalMessage wraps a SignalMessage, so we find the inner
+    // one first. Returns the index of the last ciphertext byte.
     std::optional<size_t> lastCiphertextByte(const EncryptedMessage &message, signal_context *context)
     {
         constexpr size_t kMacLength = 8;
@@ -169,7 +169,7 @@ void ChatEngine::log(const QString &tag, const QString &text)
 ChatEngine::~ChatEngine()
 {
     // Members die in reverse order, so the timers go before the socket. While closing, the socket
-// emits disconnected() - without this line that signal would land in a half-destroyed object.
+    // emits disconnected() - without this line that signal would land in a half-destroyed object.
     disconnect(&m_ws, nullptr, this, nullptr);
     m_retryTimer.stop();
     m_connectTimeout.stop();
@@ -383,7 +383,7 @@ QString ChatEngine::sendMessage(const QString &peer, const QString &text)
     const QString localId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_pending.insert(localId, Pending {peer, text, QString()});
     // Send on the next event loop turn, so the caller has the localId before any
-// outgoingChanged arrives (even an instant "no connection").
+    // outgoingChanged arrives (even an instant "no connection").
     QTimer::singleShot(0, this, [this, localId]() { deliver(localId); });
     return localId;
 }
@@ -619,7 +619,7 @@ void ChatEngine::handleIncoming(const IncomingMessage &incoming)
     }
 
     // Ack in any case: rejected messages must leave the server queue too,
-// otherwise they would come back on every reconnect.
+    // otherwise they would come back on every reconnect.
     m_ws.sendJson(JsonCodec::ackRequest(incoming.id));
 }
 

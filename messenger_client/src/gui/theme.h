@@ -29,7 +29,7 @@ namespace Theme
     QPainterPath svgPath(const QString &d);
 
     // Draws a mockup icon by name; viewBox 24x24 (the logo is 120x120).
-// Names: chat, users, folder, sliders, plus, search, lock, phone, video, clip, mic, send,
+    // Names: chat, users, folder, sliders, plus, search, lock, phone, video, clip, mic, send,
     //        check, check2, close, key, logo, journal.
     void drawIcon(QPainter &painter, const QString &name, const QRectF &rect, const QColor &color,
                   qreal strokeWidth = 1.6);

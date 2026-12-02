@@ -63,7 +63,7 @@ int main(int argc, char *argv[])
     });
 
     // Reading stdin happens on its own thread (getline blocks). Each line is posted
-// to the main thread through Qt's event queue, where CommandRunner picks it up.
+    // to the main thread through Qt's event queue, where CommandRunner picks it up.
     std::thread([&runner]() {
         std::string line;
         while (std::getline(std::cin, line))
