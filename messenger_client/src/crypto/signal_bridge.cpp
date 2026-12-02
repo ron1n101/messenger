@@ -86,17 +86,16 @@ int SignalBridge::encryptFunc(signal_buffer **output, int cipher,
 
     try
     {
-        // key_len == nullptr;
         Bytes keyBytes = toBytes(key, key_len);
         WipeOut keyGuard(keyBytes);
         
         Bytes plainBytes = toBytes(plainText, plainText_len);
         WipeOut plainGuard(plainBytes);
 
-        // cipher message using by func aesEncrypt
+        // encrypt with our OpenSSL wrapper
         Bytes cipherBytes = CryptoUtils::aesCbcEncrypt(keyBytes, toBytes(iv, iv_len), plainBytes);
 
-        //create buffer from signal lib
+        // copy the result into a libsignal buffer
         signal_buffer *buffer = signal_buffer_create(cipherBytes.data(), cipherBytes.size());
 
         if (buffer == nullptr)
@@ -104,11 +103,11 @@ int SignalBridge::encryptFunc(signal_buffer **output, int cipher,
             return SG_ERR_NOMEM;
         }
 
-        // retranslate buffer to signal lib.
+        // hand the buffer over to libsignal (it frees it)
         *output = buffer;
         return SG_SUCCESS;
     }
-    catch(const std::bad_alloc &) // if nehvatilo memory
+    catch(const std::bad_alloc &) // out of memory
     {
         return SG_ERR_NOMEM;
     }
@@ -167,7 +166,7 @@ int SignalBridge::decryptFunc(signal_buffer **output, int cipher,
         *output = buffer;
         return SG_SUCCESS;
     }
-    catch(const std::bad_alloc &) // if nehvatilo memory
+    catch(const std::bad_alloc &) // out of memory
     {
         return SG_ERR_NOMEM;
     }

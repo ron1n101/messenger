@@ -32,7 +32,7 @@ async def take_prekey_bundle(username: str, db: AsyncSession) -> PreKeyBundleRes
 
     one_time_payload = None
     # Try to claim the oldest free key. UPDATE ... WHERE used = false makes sure two people
-# asking at the same moment can't both get the same key.
+    # asking at the same moment can't both get the same key.
     for _ in range(3):
         candidate = (await db.execute(
             select(OneTimePreKey)
