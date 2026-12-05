@@ -41,4 +41,5 @@ private:
     bool m_busy = false;
     QQueue<QString> m_queue;
     QString m_peer;
+    QString m_groupId;  // when set, plain lines go to this group instead of m_peer
 };

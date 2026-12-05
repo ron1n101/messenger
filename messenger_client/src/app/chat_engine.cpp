@@ -13,20 +13,9 @@ namespace {
     constexpr int kDeviceId = 1;               // one device per user, keeps things simple for now
     constexpr unsigned int kPreKeyCount = 100; // one-time prekeys uploaded at registration
 
-    Bytes utf8(const QString &text)
-    {
-        const QByteArray raw = text.toUtf8();
-        return Bytes(raw.begin(), raw.end());
-    }
-
-    QString fromUtf8(const Bytes &bytes)
-    {
-        return QString::fromUtf8(reinterpret_cast<const char *>(bytes.data()), static_cast<int>(bytes.size()));
-    }
-
     // Tail of the base64 for the log. Type 3 messages all start the same (key header),
-// but the end (ciphertext + MAC) is unique, and the server logs the full ciphertext,
-// so this is enough to match a client line with a server line.
+    // but the end (ciphertext + MAC) is unique, and the server logs the full ciphertext,
+    // so this is enough to match a client line with a server line.
     QString preview(const Bytes &body)
     {
         const QString b64 = QString::fromStdString(CryptoUtils::base64Encode(body));
@@ -41,8 +30,8 @@ namespace {
     }
 
     // Where the actual AES-CBC ciphertext sits. In a SignalMessage it's the last field right
-// before the 8-byte MAC. A PreKeySignalMessage wraps a SignalMessage, so we find the inner
-// one first. Returns the index of the last ciphertext byte.
+    // before the 8-byte MAC. A PreKeySignalMessage wraps a SignalMessage, so we find the inner
+    // one first. Returns the index of the last ciphertext byte.
     std::optional<size_t> lastCiphertextByte(const EncryptedMessage &message, signal_context *context)
     {
         constexpr size_t kMacLength = 8;
@@ -82,7 +71,7 @@ QString describeSignalError(int code)
     switch (code)
     {
     case SG_ERR_DUPLICATE_MESSAGE:
-        return I18n::t("повтор уже отриманого повідомлення (SG_ERR_DUPLICATE_MESSAGE)",
+        return I18n::t("повтор вже отриманого повідомлення (SG_ERR_DUPLICATE_MESSAGE)",
                        "replay of an already received message (SG_ERR_DUPLICATE_MESSAGE)");
     case SG_ERR_INVALID_MAC:
         return I18n::t("код автентичності не збігся (SG_ERR_INVALID_MAC)", "MAC mismatch (SG_ERR_INVALID_MAC)");
@@ -118,7 +107,7 @@ namespace {
 }
 
 ChatEngine::ChatEngine(const QUrl &serverUrl, const QString &username, const QString &password, QObject *parent)
-    : QObject(parent), m_username(username), m_password(password), m_api(serverUrl, this), m_ws(this)
+    : QObject(parent), m_username(username), m_password(password), m_groups(username), m_api(serverUrl, this), m_ws(this)
 {
     m_retryTimer.setSingleShot(true);
     connect(&m_retryTimer, &QTimer::timeout, this, &ChatEngine::reconnectNow);
@@ -169,7 +158,7 @@ void ChatEngine::log(const QString &tag, const QString &text)
 ChatEngine::~ChatEngine()
 {
     // Members die in reverse order, so the timers go before the socket. While closing, the socket
-// emits disconnected() - without this line that signal would land in a half-destroyed object.
+    // emits disconnected() - without this line that signal would land in a half-destroyed object.
     disconnect(&m_ws, nullptr, this, nullptr);
     m_retryTimer.stop();
     m_connectTimeout.stop();
@@ -301,22 +290,22 @@ void ChatEngine::ensureSession(const QString &peer, SessionDone done)
 
 // ------------------------------------------------------------------ sending
 
-std::optional<EncryptedMessage> ChatEngine::encryptFor(const QString &peer, const QString &text, QString *error)
+std::optional<EncryptedMessage> ChatEngine::encryptFor(const QString &peer, const Envelope &envelope, QString *error)
 {
     try
     {
-        EncryptedMessage message = m_cipher->encrypt(peer.toStdString(), kDeviceId, utf8(text));
+        EncryptedMessage message = m_cipher->encrypt(peer.toStdString(), kDeviceId, EnvelopeCodec::encode(envelope));
         ++m_outgoingNumber;
+        const QString where = envelope.group ? QStringLiteral(" [%1]").arg(envelope.group->name) : QString();
         log(QStringLiteral("encrypt"),
-            I18n::t("№%1 → %2: «%3» → %4, %5 байт, base64 %6", "#%1 → %2: «%3» → %4, %5 bytes, base64 %6")
-                .arg(m_outgoingNumber).arg(peer, text, typeName(message.type))
-                .arg(message.body.size()).arg(preview(message.body)));
+            I18n::t("№%1 → %2%7: «%3» → %4, %5 байт, base64 %6", "#%1 → %2%7: «%3» → %4, %5 bytes, base64 %6")
+                .arg(m_outgoingNumber).arg(peer, envelope.text, typeName(message.type))
+                .arg(message.body.size()).arg(preview(message.body)).arg(where));
         return message;
     }
     catch (const CryptoException &exception)
     {
-        log(QStringLiteral("encrypt"), I18n::t("не вдалося зашифрувати: ", "encryption failed: ")
-                                           + QString::fromUtf8(exception.what()));
+        log(QStringLiteral("encrypt"), I18n::t("не вдалося зашифрувати: ", "encryption failed: ") + QString::fromUtf8(exception.what()));
         if (error)
         {
             *error = I18n::t("не вдалося зашифрувати", "encryption failed");
@@ -336,7 +325,7 @@ void ChatEngine::markFailed(const QString &localId, const QString &reason)
 {
     if (m_pending.contains(localId))
     {
-        emit outgoingChanged(localId, Outgoing::Failed, reason);
+        report(localId, Outgoing::Failed, reason);
     }
 }
 
@@ -348,15 +337,15 @@ void ChatEngine::deliver(const QString &localId)
         return;
     }
     const QString peer = it->peer;
-    const QString text = it->text;
-    emit outgoingChanged(localId, Outgoing::Pending, QString());
+    const Envelope envelope {it->text, it->group, it->event};
+    report(localId, Outgoing::Pending, QString());
 
     if (!m_ready)
     {
         markFailed(localId, I18n::t("немає з'єднання з сервером", "no connection to the server"));
         return;
     }
-    ensureSession(peer, [this, localId, peer, text](bool ok, const QString &error) {
+    ensureSession(peer, [this, localId, peer, envelope](bool ok, const QString &error) {
         if (!ok)
         {
             markFailed(localId, error);
@@ -368,7 +357,7 @@ void ChatEngine::deliver(const QString &localId)
             return;
         }
         QString encryptError;
-        const std::optional<EncryptedMessage> message = encryptFor(peer, text, &encryptError);
+        const std::optional<EncryptedMessage> message = encryptFor(peer, envelope, &encryptError);
         if (!message)
         {
             markFailed(localId, encryptError);
@@ -381,15 +370,28 @@ void ChatEngine::deliver(const QString &localId)
 QString ChatEngine::sendMessage(const QString &peer, const QString &text)
 {
     const QString localId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    m_pending.insert(localId, Pending {peer, text, QString()});
+    m_pending.insert(localId, Pending {peer, text, QString(), std::nullopt});
     // Send on the next event loop turn, so the caller has the localId before any
-// outgoingChanged arrives (even an instant "no connection").
+    // outgoingChanged arrives (even an instant "no connection").
     QTimer::singleShot(0, this, [this, localId]() { deliver(localId); });
     return localId;
 }
 
 void ChatEngine::retryMessage(const QString &localId)
 {
+    // A group message: retry each members copy that hasnt been delivered yet
+    const auto group = m_groupSends.constFind(localId);
+    if(group != m_groupSends.constEnd())
+    {
+        for(auto copy = group->copies.constBegin(); copy != group->copies.constEnd(); ++copy)
+        {
+            if (copy.value() == Outgoing::Failed)
+            {
+                retryMessage(copy.key());
+            }
+        }
+        return;
+    }
     const auto it = m_pending.find(localId);
     if (it == m_pending.end())
     {
@@ -419,7 +421,7 @@ void ChatEngine::sendText(const QString &peer, const QString &text, Done done)
             done(false);
             return;
         }
-        const std::optional<EncryptedMessage> message = encryptFor(peer, text);
+        const std::optional<EncryptedMessage> message = encryptFor(peer, Envelope {text, std::nullopt});
         if (!message)
         {
             done(false);
@@ -430,7 +432,218 @@ void ChatEngine::sendText(const QString &peer, const QString &text, Done done)
     });
 }
 
+
+// ------------------------------------------------------------------ groups
+
+GroupInfo ChatEngine::createGroup(const QString &name, const QStringList &members)
+{
+    const GroupInfo group = m_groups.create(name, members);
+    log(QStringLiteral("group"), I18n::t("створено групу «%1» (id %3): %2", "created group «%1» (id %3): %2")
+                                     .arg(group.name, group.members.join(QStringLiteral(", ")), group.id));
+    return group;
+}
+
+QString ChatEngine::sendGroupMessage(const QString &groupId, const QString &text)
+{
+    const std::optional<GroupInfo> group = m_groups.find(groupId);
+    if (!group || !group->members.contains(m_username))
+    {
+        return QString();
+    }
+    // One local id for the window, one more per member for the copy that goes to them.
+    const QString groupLocalId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    GroupSend &send = m_groupSends[groupLocalId];
+    for (const QString &member : group->members)
+    {
+        if (member == m_username)
+        {
+            continue;
+        }
+        const QString copyId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        m_pending.insert(copyId, Pending {member, text, QString(), group});
+        m_copyToGroup.insert(copyId, groupLocalId);
+        send.copies.insert(copyId, Outgoing::Pending);
+        QTimer::singleShot(0, this, [this, copyId]() { deliver(copyId); });
+    }
+    return groupLocalId;
+}
+
+bool ChatEngine::addGroupMembers(const QString &groupId, const QStringList &names)
+{
+    const std::optional<GroupInfo> before = m_groups.find(groupId);
+    const std::optional<GroupInfo> group = m_groups.addMembers(groupId, names);
+    if (!before || !group)
+    {
+        return false;
+    }
+    QStringList added;
+    for (const QString &member : group->members)
+    {
+        if (!before->members.contains(member)) added << member;
+    }
+    log(QStringLiteral("group"), I18n::t("додаємо до «%1»: %2; учасники: %3", "adding to «%1»: %2; members: %3")
+                                     .arg(group->name, added.join(QStringLiteral(", ")),
+                                          group->members.join(QStringLiteral(", "))));
+
+    // The update goes to everyone; the new members learn about the group from it.
+    sendGroupEvent(group->members, *group, GroupEvent {GroupEvent::Type::Add, added});
+    emit groupChanged(groupId);
+    emit groupMembersAdded(groupId, m_username, added);
+    return true;
+}
+
+bool ChatEngine::removeGroupMember(const QString &groupId, const QString &member)
+{
+    const std::optional<GroupInfo> before = m_groups.find(groupId);
+    if (!before || !m_groups.removeMember(groupId, member))
+    {
+        return false;  // not the owner, not a member, or ourselves
+    }
+    log(QStringLiteral("group"), I18n::t("видаляємо %1 з «%2»", "removing %1 from «%2»").arg(member, before->name));
+    // Everyone in the old list gets it, the removed one included: the list in the envelope is the
+    // one before the change, so it still has the sender and the recipient in it.
+    sendGroupEvent(before->members, *before, GroupEvent {GroupEvent::Type::Remove, {member}});
+    emit groupChanged(groupId);
+    emit groupMembersRemoved(groupId, m_username, {member});
+    return true;
+}
+
+bool ChatEngine::leaveGroup(const QString &groupId)
+{
+    const std::optional<GroupInfo> before = m_groups.find(groupId);
+    if (!before || !m_groups.leave(groupId))
+    {
+        return false;
+    }
+    log(QStringLiteral("group"), I18n::t("виходимо з «%1»", "leaving «%1»").arg(before->name));
+    sendGroupEvent(before->members, *before, GroupEvent {GroupEvent::Type::Leave, {m_username}});
+    emit groupChanged(groupId);
+    emit groupMembersRemoved(groupId, m_username, {m_username});
+    return true;
+}
+
+void ChatEngine::sendGroupEvent(const QStringList &peers, const GroupInfo &group, const GroupEvent &event)
+{
+    // An ordinary pairwise message with an empty text, through the same queue as normal messages
+    // (X3DH with new members, "no connection" while offline). Its ticks aren't shown anywhere.
+    for (const QString &peer : peers)
+    {
+        if (peer == m_username)
+        {
+            continue;
+        }
+        const QString copyId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        m_pending.insert(copyId, Pending {peer, QString(), QString(), group, event});
+        QTimer::singleShot(0, this, [this, copyId]() { deliver(copyId); });
+    }
+}
+
+void ChatEngine::sendGroupText(const QString &groupId, const QString &text, Done done)
+{
+    const std::optional<GroupInfo> group = m_groups.find(groupId);
+    if (!group || !group->members.contains(m_username) || !m_ready)
+    {
+        done(false);
+        return;
+    }
+    QStringList others = group->members;
+    others.removeAll(m_username);
+    sendEnvelopeTo(others, Envelope {text, group}, done);
+}
+
+void ChatEngine::sendEnvelopeTo(QStringList peers, const Envelope &envelope, Done done)
+{
+    // One member after another: X3DH if needed, encrypt, send, then the next one.
+    if (peers.isEmpty())
+    {
+        done(true);
+        return;
+    }
+    const QString peer = peers.takeFirst();
+    ensureSession(peer, [this, peer, peers, envelope, done](bool ok, const QString &) {
+        const std::optional<EncryptedMessage> message = ok ? encryptFor(peer, envelope) : std::nullopt;
+        if (!message)
+        {
+            done(false);
+            return;
+        }
+        transmit(peer, *message, QUuid::createUuid().toString(QUuid::WithoutBraces));
+        sendEnvelopeTo(peers, envelope, done);
+    });
+}
+
+void ChatEngine::report(const QString &localId, Outgoing state, const QString &detail)
+{
+    const QString groupLocalId = m_copyToGroup.value(localId);
+    if (groupLocalId.isEmpty())
+    {
+        emit outgoingChanged(localId, state, detail);  // an ordinary one-to-one message
+        return;
+    }
+
+    // A member's copy of a group message: remember its state, then work out the state of the whole.
+    GroupSend &send = m_groupSends[groupLocalId];
+    send.copies[localId] = state;
+
+    int sent = 0;
+    int delivered = 0;
+    bool failed = false;
+    for (const Outgoing copy : send.copies)
+    {
+        failed = failed || copy == Outgoing::Failed;
+        sent += (copy == Outgoing::Sent || copy == Outgoing::Delivered) ? 1 : 0;
+        delivered += copy == Outgoing::Delivered ? 1 : 0;
+    }
+    const int total = send.copies.size();
+    const Outgoing whole = failed              ? Outgoing::Failed
+                           : delivered == total ? Outgoing::Delivered
+                           : sent == total      ? Outgoing::Sent
+                                                : Outgoing::Pending;
+
+    if (whole != send.shown || whole == Outgoing::Failed)
+    {
+        send.shown = whole;
+        emit outgoingChanged(groupLocalId, whole,
+                             whole == Outgoing::Failed ? I18n::t("не всім учасникам: ", "not to every member: ") + detail
+                                                       : QString());
+    }
+    if (whole == Outgoing::Delivered)
+    {
+        // Everyone has it: nothing left to track.
+        for (const QString &copyId : send.copies.keys())
+        {
+            m_copyToGroup.remove(copyId);
+        }
+        m_groupSends.remove(groupLocalId);
+    }
+}
+
+
 // ------------------------------------------------------------------ lab actions
+
+void ChatEngine::labForgeRemove(const QString &groupId, const QString &member, Done done)
+{
+    const std::optional<GroupInfo> group = m_groups.find(groupId);
+    if (!group || !m_ready)
+    {
+        done(false);
+        return;
+    }
+    log(QStringLiteral("LAB"), I18n::t("видалення %1 з «%2» без прав творця", "removing %1 from «%2» without being the owner")
+                                   .arg(member, group->name));
+    QStringList others = group->members;
+    others.removeAll(m_username);
+    sendEnvelopeTo(others, Envelope {QString(), group, GroupEvent {GroupEvent::Type::Remove, {member}}}, done);
+}
+
+void ChatEngine::labSendForgedGroup(const QString &peer, const GroupInfo &group, const QString &text, Done done)
+{
+    // Pretend to write into a group with a member list we made up ourselves.
+    log(QStringLiteral("LAB"), I18n::t("підроблений опис групи «%1» для %2: %3", "forged group «%1» for %2: %3")
+                                   .arg(group.name, peer, group.members.join(QStringLiteral(", "))));
+    sendEnvelopeTo({peer}, Envelope {text, group}, done);
+}
+
 
 void ChatEngine::labReplayLast(Done done)
 {
@@ -457,7 +670,7 @@ void ChatEngine::labSendTampered(const QString &peer, const QString &text, Done 
             done(false);
             return;
         }
-        std::optional<EncryptedMessage> message = encryptFor(peer, text);
+        std::optional<EncryptedMessage> message = encryptFor(peer, Envelope {text, std::nullopt});
         if (!message)
         {
             done(false);
@@ -496,7 +709,7 @@ void ChatEngine::labSendReordered(const QString &peer, const QStringList &texts,
         std::vector<EncryptedMessage> messages;
         for (const QString &text : texts)
         {
-            std::optional<EncryptedMessage> message = encryptFor(peer, text);
+            std::optional<EncryptedMessage> message = encryptFor(peer, Envelope {text, std::nullopt});
             if (!message)
             {
                 done(false);
@@ -549,7 +762,7 @@ void ChatEngine::handleFrame(const QJsonObject &frame)
         {
             it->serverId = serverId;
             m_serverToLocal.insert(serverId, localId);
-            emit outgoingChanged(localId, Outgoing::Sent, QString());
+            report(localId, Outgoing::Sent, QString());
         }
     }
     else if (kind == QLatin1String("delivered"))
@@ -558,7 +771,7 @@ void ChatEngine::handleFrame(const QJsonObject &frame)
         const QString localId = m_serverToLocal.take(frame.value("id").toString());
         if (m_pending.remove(localId) > 0)
         {
-            emit outgoingChanged(localId, Outgoing::Delivered, QString());
+            report(localId, Outgoing::Delivered, QString());
         }
     }
     else if (kind == QLatin1String("error"))
@@ -584,7 +797,8 @@ void ChatEngine::handleIncoming(const IncomingMessage &incoming)
     try
     {
         const Bytes plain = m_cipher->decrypt(from, kDeviceId, incoming.message);
-        const QString text = fromUtf8(plain);
+        const Envelope envelope = EnvelopeCodec::decode(plain);  // throws on a broken envelope
+        const QString text = envelope.text;
 
         if (!hadSession)
         {
@@ -596,11 +810,119 @@ void ChatEngine::handleIncoming(const IncomingMessage &incoming)
                     .arg(incoming.from).arg(preKeysBefore).arg(m_preKeys.preKeyCount()));
             emit sessionEstablished(incoming.from);
         }
-        log(QStringLiteral("decrypt"),
-            I18n::t("← %1: %2, %3 байт → «%4»", "← %1: %2, %3 bytes → «%4»")
-                .arg(incoming.from, typeName(incoming.message.type))
-                .arg(incoming.message.body.size()).arg(text));
-        emit messageReceived(incoming.from, text);
+        if (envelope.group)
+        {
+            // Is the sender allowed to speak for this group? (see GroupStore::accept)
+            const std::optional<GroupInfo> before = m_groups.find(envelope.group->id);
+            const GroupStore::Verdict verdict = m_groups.accept(incoming.from, *envelope.group, envelope.event);
+            const bool weLeft = before && !before->members.contains(m_username);
+            if (verdict == GroupStore::Verdict::NotForMe && weLeft)
+            {
+                // A group we left or were removed from; the sender hasn't heard yet. Not an attack.
+                log(QStringLiteral("group"), I18n::t("← %1: повідомлення в «%2», де нас уже немає, пропущено",
+                                                     "← %1: a message to «%2», which we're no longer in, skipped")
+                                                 .arg(incoming.from, before->name));
+            }
+            else if (!isAccepted(verdict))
+            {
+                QString reason;
+                switch (verdict)
+                {
+                case GroupStore::Verdict::NotForMe:
+                    reason = I18n::t("групове повідомлення, але нас немає серед учасників",
+                                     "a group message, but we are not a member");
+                    break;
+                case GroupStore::Verdict::NotTheOwner:
+                    reason = I18n::t("лише творець групи «%1» може видаляти учасників",
+                                     "only the owner of group «%1» may remove members").arg(envelope.group->name);
+                    break;
+                default:
+                    reason = I18n::t("відправник не є учасником групи «%1»",
+                                     "the sender is not a member of group «%1»").arg(envelope.group->name);
+                }
+                log(QStringLiteral("REJECTED"), QStringLiteral("← %1: %2").arg(incoming.from, reason));
+                emit messageRejected(incoming.from, reason);
+            }
+            else
+            {
+                if (verdict == GroupStore::Verdict::Created || verdict == GroupStore::Verdict::Updated)
+                {
+                    const GroupInfo group = *m_groups.find(envelope.group->id);
+                    log(QStringLiteral("group"), I18n::t("група «%1»: %2", "group «%1»: %2")
+                                                     .arg(group.name, group.members.join(QStringLiteral(", "))));
+                    emit groupChanged(group.id);
+
+                    // Who is new: everyone we didn't have; for a group we've just learned about
+                    // from a membership update, that's us (we were added to an existing group).
+                    QStringList added;
+                    QStringList removed;
+                    if (envelope.event && envelope.event->type != GroupEvent::Type::Add)
+                    {
+                        removed = envelope.event->members;
+                    }
+                    else if (before)
+                    {
+                        for (const QString &member : group.members)
+                        {
+                            if (!before->members.contains(member)) added << member;
+                        }
+                    }
+                    else if (text.isEmpty())
+                    {
+                        added << m_username;
+                    }
+                    if (!added.isEmpty())
+                    {
+                        log(QStringLiteral("group"), I18n::t("%1 додає до «%2»: %3", "%1 adds to «%2»: %3")
+                                                         .arg(incoming.from, group.name,
+                                                              added.join(QStringLiteral(", "))));
+                        emit groupMembersAdded(group.id, incoming.from, added);
+                    }
+                    if (!removed.isEmpty())
+                    {
+                        const bool left = envelope.event->type == GroupEvent::Type::Leave;
+                        log(QStringLiteral("group"), left ? I18n::t("%1 виходить з «%2»", "%1 leaves «%2»")
+                                                                .arg(incoming.from, group.name)
+                                                          : I18n::t("%1 видаляє з «%2»: %3", "%1 removes from «%2»: %3")
+                                                                .arg(incoming.from, group.name,
+                                                                     removed.join(QStringLiteral(", "))));
+                        emit groupMembersRemoved(group.id, incoming.from, removed);
+                    }
+                }
+                if (text.isEmpty())
+                {
+                    // A membership update only: nothing to show as a message.
+                    log(QStringLiteral("decrypt"),
+                        I18n::t("← %1 [%4]: %2, %3 байт → оновлення складу групи",
+                                "← %1 [%4]: %2, %3 bytes → group membership update")
+                            .arg(incoming.from, typeName(incoming.message.type))
+                            .arg(incoming.message.body.size()).arg(envelope.group->name));
+                }
+                else
+                {
+                    log(QStringLiteral("decrypt"),
+                        I18n::t("← %1 [%5]: %2, %3 байт → «%4»", "← %1 [%5]: %2, %3 bytes → «%4»")
+                            .arg(incoming.from, typeName(incoming.message.type))
+                            .arg(incoming.message.body.size()).arg(text, envelope.group->name));
+                    emit groupMessageReceived(envelope.group->id, incoming.from, text);
+                }
+            }
+        }
+        else
+        {
+            log(QStringLiteral("decrypt"),
+                I18n::t("← %1: %2, %3 байт → «%4»", "← %1: %2, %3 bytes → «%4»")
+                    .arg(incoming.from, typeName(incoming.message.type))
+                    .arg(incoming.message.body.size()).arg(text));
+            emit messageReceived(incoming.from, text);
+        }
+    }
+    catch (const ProtocolFormatError &error)
+    {
+        // Decrypted fine, but the envelope inside is broken: a buggy or a malicious sender.
+        const QString reason = I18n::t("некоректний конверт: ", "malformed envelope: ") + QString::fromUtf8(error.what());
+        log(QStringLiteral("REJECTED"), QStringLiteral("← %1: %2").arg(incoming.from, reason));
+        emit messageRejected(incoming.from, reason);
     }
     catch (const SignalException &error)
     {
@@ -619,7 +941,7 @@ void ChatEngine::handleIncoming(const IncomingMessage &incoming)
     }
 
     // Ack in any case: rejected messages must leave the server queue too,
-// otherwise they would come back on every reconnect.
+    // otherwise they would come back on every reconnect.
     m_ws.sendJson(JsonCodec::ackRequest(incoming.id));
 }
 
@@ -669,7 +991,7 @@ void ChatEngine::handleDisconnect(int code, const QString &reason)
     {
         if (it->serverId.isEmpty())
         {
-            emit outgoingChanged(it.key(), Outgoing::Failed, I18n::t("з'єднання втрачено", "connection lost"));
+            report(it.key(), Outgoing::Failed, I18n::t("з'єднання втрачено", "connection lost"));
         }
     }
 

@@ -248,3 +248,42 @@ def test_sender_is_told_when_message_is_delivered(ws_client):
         bob_ws.send_json({"type": "ack", "id": message["id"]})
         _wait_until_processed(bob_ws)
         _wait_until_processed(alice_ws)
+
+
+def test_idle_connections_dont_hold_database_connections():
+    """Regression: every online user used to keep a pooled DB connection for as long as the
+WebSocket was open. With a pool of one connection, the second user couldn't even connect."""
+    db_path = f"./test_ws_{uuid.uuid4().hex}.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}", pool_size=1, max_overflow=0, pool_timeout=2)
+
+    async def create_tables():
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def override_get_db():
+        async with session_factory() as session:
+            yield session
+
+    settings.create_tables_on_startup = False
+    try:
+        with TestClient(app) as client:
+            # Tables and the engine have to live in the TestClient's event loop.
+            client.portal.call(create_tables)
+            app.dependency_overrides[get_db] = override_get_db
+            users = [_register(client, f"idle_{i}") for i in range(3)]
+            with client.websocket_connect(f"/ws?token={users[0]['access_token']}") as first, \
+                 client.websocket_connect(f"/ws?token={users[1]['access_token']}"), \
+                 client.websocket_connect(f"/ws?token={users[2]['access_token']}") as third:
+                third.send_json({"type": "send", "to": "idle_0", "message_type": 2,
+                                 "ciphertext": _ciphertext("still works"), "client_message_id": "x"})
+                assert third.receive_json()["type"] == "sent"
+                assert first.receive_json()["ciphertext"] == _ciphertext("still works")
+            client.portal.call(engine.dispose)
+    finally:
+        settings.create_tables_on_startup = True
+        app.dependency_overrides.clear()
+        manager._connections.clear()
+        if os.path.exists(db_path):
+            os.remove(db_path)

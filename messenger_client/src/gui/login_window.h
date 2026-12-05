@@ -1,4 +1,5 @@
 #pragma once
+class QScrollArea;
 #include <QLabel>
 #include <QUrl>
 #include <QWidget>
@@ -32,6 +33,7 @@ signals:
     void languageChanged();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *) override;
     void resizeEvent(QResizeEvent *) override;
     void keyPressEvent(QKeyEvent *event) override;
@@ -63,6 +65,8 @@ private:
     PillLineEdit *m_repeat = nullptr;
     QLabel *m_note = nullptr;
     PillButton *m_submit = nullptr;
+    QScrollArea *m_formScroll = nullptr;
+    QWidget *m_others = nullptr;      // "other ways" (phone, Google, Apple); hidden when the window is low
     QWidget *m_loginSoon = nullptr;
     QLabel *m_prompt = nullptr;
     LinkLabel *m_promptLink = nullptr;

@@ -53,7 +53,7 @@ class QueuedMessage(Base):
     sender_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     recipient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     # Sequence number, so messages are delivered strictly in the order they were sent.
-# (SQLite stores created_at with one-second precision, so it can't be used for ordering.)
+    # (SQLite stores created_at with one-second precision, so it can't be used for ordering.)
     sequence: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
     # libsignal message type: 3 = the first one (PreKeySignalMessage), 2 = a normal one (SignalMessage).
     message_type: Mapped[int] = mapped_column(Integer, nullable=False)

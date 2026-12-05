@@ -1,4 +1,5 @@
 #pragma once
+#include "gui/theme.h"
 #include <QDateTime>
 #include <QLabel>
 #include <QWidget>
@@ -6,35 +7,40 @@
 
 class Avatar;
 class LinkLabel;
+class QVBoxLayout;
 
 // Chat list row: avatar, name, last message, time, unread counter.
+// `key` is what the row reports on click: a username, or "group:<id>" for a group.
 class ChatRow : public QWidget
 {
     Q_OBJECT
 public:
-    ChatRow(const QString &peer, QWidget *parent = nullptr);
-    QString peer() const { return m_peer; }
+    ChatRow(const QString &key, const QString &title, bool group, QWidget *parent = nullptr);
+    QString key() const { return m_key; }
+    void setTitle(const QString &title);
     void setPreview(const QString &text, const QDateTime &time);
     void setUnread(int count) { m_unread = count; update(); }
-    void setSelected(bool selected) { m_selected = selected; update(); }
+    void setSelected(bool selected);
 
 signals:
-    void clicked(const QString &peer);
+    void clicked(const QString &key);
 
 protected:
     void paintEvent(QPaintEvent *) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
-    void enterEvent(QEnterEvent *) override { m_hover = true; update(); }
-    void leaveEvent(QEvent *) override { m_hover = false; update(); }
 
 private:
-    QString m_peer;
+    QString m_key;
+    QString m_title;
+    bool m_group = false;
     QString m_preview;
     QDateTime m_time;
     int m_unread = 0;
     bool m_selected = false;
-    bool m_hover = false;
+    qreal m_select = 0;               // 0..1, eased: the white "selected" card fades in and out
+    QVariantAnimation m_selectAnimation;
+    HoverFader *m_fader = nullptr;
 };
 
 // Message bubble. Ours are black on the right with ticks; theirs are white on the left.
@@ -44,6 +50,8 @@ class MessageBubble : public QWidget
 public:
     MessageBubble(bool mine, const QString &text, const QDateTime &time, QWidget *parent = nullptr);
     void setState(ChatEngine::Outgoing state, const QString &detail = QString());
+    // In a group: who wrote it, shown above an incoming bubble.
+    void setSender(const QString &name);
 
 signals:
     void retryRequested();
@@ -53,6 +61,7 @@ protected:
 
 private:
     bool m_mine;
+    QVBoxLayout *m_column = nullptr;
     ChatEngine::Outgoing m_state = ChatEngine::Outgoing::Pending;
     QLabel *m_text = nullptr;
     QWidget *m_body = nullptr;
@@ -68,6 +77,8 @@ public:
     enum class Kind { Day, Progress, Warning, Info };
     NoticePill(Kind kind, const QString &text, QWidget *parent = nullptr);
     QSize sizeHint() const override;
+    bool hasHeightForWidth() const override { return m_kind == Kind::Warning; }
+    int heightForWidth(int width) const override;
 
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -83,11 +94,16 @@ class StatusTicks : public QWidget
 {
 public:
     explicit StatusTicks(QWidget *parent = nullptr);
-    void setState(ChatEngine::Outgoing state) { m_state = state; update(); }
+    void setState(ChatEngine::Outgoing state);  // the old mark fades out, the new one fades in
 
 protected:
     void paintEvent(QPaintEvent *) override;
 
 private:
+    void paintState(QPainter &painter, ChatEngine::Outgoing state);
+
     ChatEngine::Outgoing m_state = ChatEngine::Outgoing::Pending;
+    ChatEngine::Outgoing m_previous = ChatEngine::Outgoing::Pending;
+    qreal m_progress = 1;
+    QVariantAnimation m_animation;
 };

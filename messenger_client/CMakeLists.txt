@@ -69,6 +69,10 @@ if (Qt6_FOUND)
         src/net/ws_client.h
         src/app/chat_engine.cpp
         src/app/chat_engine.h
+        src/app/envelope.cpp
+        src/app/envelope.h
+        src/app/group_store.cpp
+        src/app/group_store.h
     )
     set_target_properties(messenger_net PROPERTIES AUTOMOC ON)
     target_link_libraries(messenger_net PUBLIC crypto_core Qt6::Core Qt6::Network Qt6::WebSockets)
@@ -110,3 +114,4 @@ endif()
 
 enable_testing()
 add_subdirectory(tests)
+add_subdirectory(bench)

@@ -31,7 +31,7 @@ namespace JsonCodec
                                 const RegisterKeysPayload &keys);
 
     // GET /keys/{username}/bundle -> bundle for X3DH (PreKeyBundleResponse).
-// one_time_prekey can be null when the peer has run out of them.
+    // one_time_prekey can be null when the peer has run out of them.
     PreKeyBundlePayload parseBundle(const QJsonObject &json);
 
     // Client -> server: {"type":"send", "to", "message_type", "ciphertext", "client_message_id"}.
