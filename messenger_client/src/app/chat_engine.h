@@ -59,7 +59,7 @@ public:
     // A new group made by us (we + `members`). Nothing is sent until the first message.        
     GroupInfo createGroup(const QString &name, const QStringList &members);
     QList<GroupInfo> groups () const { return m_groups.all(); }
-    std::optional<GroupInfo> finalGroup(const QString &groupId) const { return m_groups.find(groupId); }
+    std::optional<GroupInfo> findGroup(const QString &groupId) const { return m_groups.find(groupId); }
 
     
     // For the GUI: one local id for the whole group message; the ticks are for all members together

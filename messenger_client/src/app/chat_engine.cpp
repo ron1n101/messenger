@@ -357,7 +357,7 @@ void ChatEngine::markFailed(const QString &localId, const QString &reason)
     if (m_pending.contains(localId))
     {
         // emit outgoingChanged(localId, Outgoing::Failed, reason);
-        emit report (localId, Outgoing::Failed, reason);
+        report (localId, Outgoing::Failed, reason);
     }
 }
 
@@ -710,7 +710,7 @@ void ChatEngine::handleFrame(const QJsonObject &frame)
             it->serverId = serverId;
             m_serverToLocal.insert(serverId, localId);
             // emit outgoingChanged(localId, Outgoing::Sent, QString());
-            emit report (localId, Outgoing::Sent, QString());
+            report (localId, Outgoing::Sent, QString());
         }
     }
     else if (kind == QLatin1String("delivered"))
@@ -720,7 +720,7 @@ void ChatEngine::handleFrame(const QJsonObject &frame)
         if (m_pending.remove(localId) > 0)
         {
             // emit outgoingChanged(localId, Outgoing::Delivered, QString());
-            emit report (localId, Outgoing::Delivered, QString());
+            report (localId, Outgoing::Delivered, QString());
         }
     }
     else if (kind == QLatin1String("error"))
@@ -873,7 +873,7 @@ void ChatEngine::handleDisconnect(int code, const QString &reason)
         if (it->serverId.isEmpty())
         {
             // emit outgoingChanged(it.key(), Outgoing::Failed, I18n::t("з'єднання втрачено", "connection lost"));
-            emit report (it.key(), Outgoing::Failed, I18n::t("з'єднання втрачено", "connection lost"));
+            report (it.key(), Outgoing::Failed, I18n::t("з'єднання втрачено", "connection lost"));
         }
     }
 
