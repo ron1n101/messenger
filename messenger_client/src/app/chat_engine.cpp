@@ -337,7 +337,7 @@ void ChatEngine::deliver(const QString &localId)
         return;
     }
     const QString peer = it->peer;
-    const Envelope envelope {it->text, it->group};
+    const Envelope envelope {it->text, it->group, it->event};
     report(localId, Outgoing::Pending, QString());
 
     if (!m_ready)
@@ -446,7 +446,7 @@ GroupInfo ChatEngine::createGroup(const QString &name, const QStringList &member
 QString ChatEngine::sendGroupMessage(const QString &groupId, const QString &text)
 {
     const std::optional<GroupInfo> group = m_groups.find(groupId);
-    if (!group)
+    if (!group || !group->members.contains(m_username))
     {
         return QString();
     }
@@ -485,28 +485,63 @@ bool ChatEngine::addGroupMembers(const QString &groupId, const QStringList &name
                                      .arg(group->name, added.join(QStringLiteral(", ")),
                                           group->members.join(QStringLiteral(", "))));
 
-    // The update goes to everyone (the new members learn about the group from it) as an
-    // ordinary pairwise message with an empty text, through the same queue as normal messages
-    // (X3DH with the new members, retries while offline). Its ticks aren't shown anywhere.
-    for (const QString &member : group->members)
-    {
-        if (member == m_username)
-        {
-            continue;
-        }
-        const QString copyId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        m_pending.insert(copyId, Pending {member, QString(), QString(), group});
-        QTimer::singleShot(0, this, [this, copyId]() { deliver(copyId); });
-    }
+    // The update goes to everyone; the new members learn about the group from it.
+    sendGroupEvent(group->members, *group, GroupEvent {GroupEvent::Type::Add, added});
     emit groupChanged(groupId);
     emit groupMembersAdded(groupId, m_username, added);
     return true;
 }
 
+bool ChatEngine::removeGroupMember(const QString &groupId, const QString &member)
+{
+    const std::optional<GroupInfo> before = m_groups.find(groupId);
+    if (!before || !m_groups.removeMember(groupId, member))
+    {
+        return false;  // not the owner, not a member, or ourselves
+    }
+    log(QStringLiteral("group"), I18n::t("видаляємо %1 з «%2»", "removing %1 from «%2»").arg(member, before->name));
+    // Everyone in the old list gets it, the removed one included: the list in the envelope is the
+    // one before the change, so it still has the sender and the recipient in it.
+    sendGroupEvent(before->members, *before, GroupEvent {GroupEvent::Type::Remove, {member}});
+    emit groupChanged(groupId);
+    emit groupMembersRemoved(groupId, m_username, {member});
+    return true;
+}
+
+bool ChatEngine::leaveGroup(const QString &groupId)
+{
+    const std::optional<GroupInfo> before = m_groups.find(groupId);
+    if (!before || !m_groups.leave(groupId))
+    {
+        return false;
+    }
+    log(QStringLiteral("group"), I18n::t("виходимо з «%1»", "leaving «%1»").arg(before->name));
+    sendGroupEvent(before->members, *before, GroupEvent {GroupEvent::Type::Leave, {m_username}});
+    emit groupChanged(groupId);
+    emit groupMembersRemoved(groupId, m_username, {m_username});
+    return true;
+}
+
+void ChatEngine::sendGroupEvent(const QStringList &peers, const GroupInfo &group, const GroupEvent &event)
+{
+    // An ordinary pairwise message with an empty text, through the same queue as normal messages
+    // (X3DH with new members, "no connection" while offline). Its ticks aren't shown anywhere.
+    for (const QString &peer : peers)
+    {
+        if (peer == m_username)
+        {
+            continue;
+        }
+        const QString copyId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        m_pending.insert(copyId, Pending {peer, QString(), QString(), group, event});
+        QTimer::singleShot(0, this, [this, copyId]() { deliver(copyId); });
+    }
+}
+
 void ChatEngine::sendGroupText(const QString &groupId, const QString &text, Done done)
 {
     const std::optional<GroupInfo> group = m_groups.find(groupId);
-    if (!group || !m_ready)
+    if (!group || !group->members.contains(m_username) || !m_ready)
     {
         done(false);
         return;
@@ -585,6 +620,21 @@ void ChatEngine::report(const QString &localId, Outgoing state, const QString &d
 
 
 // ------------------------------------------------------------------ lab actions
+
+void ChatEngine::labForgeRemove(const QString &groupId, const QString &member, Done done)
+{
+    const std::optional<GroupInfo> group = m_groups.find(groupId);
+    if (!group || !m_ready)
+    {
+        done(false);
+        return;
+    }
+    log(QStringLiteral("LAB"), I18n::t("видалення %1 з «%2» без прав творця", "removing %1 from «%2» without being the owner")
+                                   .arg(member, group->name));
+    QStringList others = group->members;
+    others.removeAll(m_username);
+    sendEnvelopeTo(others, Envelope {QString(), group, GroupEvent {GroupEvent::Type::Remove, {member}}}, done);
+}
 
 void ChatEngine::labSendForgedGroup(const QString &peer, const GroupInfo &group, const QString &text, Done done)
 {
@@ -764,14 +814,32 @@ void ChatEngine::handleIncoming(const IncomingMessage &incoming)
         {
             // Is the sender allowed to speak for this group? (see GroupStore::accept)
             const std::optional<GroupInfo> before = m_groups.find(envelope.group->id);
-            const GroupStore::Verdict verdict = m_groups.accept(incoming.from, *envelope.group);
-            if (!isAccepted(verdict))
+            const GroupStore::Verdict verdict = m_groups.accept(incoming.from, *envelope.group, envelope.event);
+            const bool weLeft = before && !before->members.contains(m_username);
+            if (verdict == GroupStore::Verdict::NotForMe && weLeft)
             {
-                const QString reason = verdict == GroupStore::Verdict::NotForMe
-                                           ? I18n::t("групове повідомлення, але нас немає серед учасників",
-                                                     "a group message, but we are not a member")
-                                           : I18n::t("відправник не є учасником групи «%1»",
-                                                     "the sender is not a member of group «%1»").arg(envelope.group->name);
+                // A group we left or were removed from; the sender hasn't heard yet. Not an attack.
+                log(QStringLiteral("group"), I18n::t("← %1: повідомлення в «%2», де нас уже немає, пропущено",
+                                                     "← %1: a message to «%2», which we're no longer in, skipped")
+                                                 .arg(incoming.from, before->name));
+            }
+            else if (!isAccepted(verdict))
+            {
+                QString reason;
+                switch (verdict)
+                {
+                case GroupStore::Verdict::NotForMe:
+                    reason = I18n::t("групове повідомлення, але нас немає серед учасників",
+                                     "a group message, but we are not a member");
+                    break;
+                case GroupStore::Verdict::NotTheOwner:
+                    reason = I18n::t("лише творець групи «%1» може видаляти учасників",
+                                     "only the owner of group «%1» may remove members").arg(envelope.group->name);
+                    break;
+                default:
+                    reason = I18n::t("відправник не є учасником групи «%1»",
+                                     "the sender is not a member of group «%1»").arg(envelope.group->name);
+                }
                 log(QStringLiteral("REJECTED"), QStringLiteral("← %1: %2").arg(incoming.from, reason));
                 emit messageRejected(incoming.from, reason);
             }
@@ -787,7 +855,12 @@ void ChatEngine::handleIncoming(const IncomingMessage &incoming)
                     // Who is new: everyone we didn't have; for a group we've just learned about
                     // from a membership update, that's us (we were added to an existing group).
                     QStringList added;
-                    if (before)
+                    QStringList removed;
+                    if (envelope.event && envelope.event->type != GroupEvent::Type::Add)
+                    {
+                        removed = envelope.event->members;
+                    }
+                    else if (before)
                     {
                         for (const QString &member : group.members)
                         {
@@ -804,6 +877,16 @@ void ChatEngine::handleIncoming(const IncomingMessage &incoming)
                                                          .arg(incoming.from, group.name,
                                                               added.join(QStringLiteral(", "))));
                         emit groupMembersAdded(group.id, incoming.from, added);
+                    }
+                    if (!removed.isEmpty())
+                    {
+                        const bool left = envelope.event->type == GroupEvent::Type::Leave;
+                        log(QStringLiteral("group"), left ? I18n::t("%1 виходить з «%2»", "%1 leaves «%2»")
+                                                                .arg(incoming.from, group.name)
+                                                          : I18n::t("%1 видаляє з «%2»: %3", "%1 removes from «%2»: %3")
+                                                                .arg(incoming.from, group.name,
+                                                                     removed.join(QStringLiteral(", "))));
+                        emit groupMembersRemoved(group.id, incoming.from, removed);
                     }
                 }
                 if (text.isEmpty())

@@ -71,6 +71,17 @@ public:
     // the new member list (a membership update, not shown as a message). Returns false if the
     // group is unknown or nobody in `names` is new. Anyone in the group may add people.
     bool addGroupMembers(const QString &groupId, const QStringList &names);
+    // Only the owner removes people. The removed one gets the news too and is out after that:
+    // nobody sends him the group's messages any more (pairwise copies - nothing to re-key).
+    bool removeGroupMember(const QString &groupId, const QString &member);
+    // We leave: everyone gets the news; the group stays in our list, read-only.
+    bool leaveGroup(const QString &groupId);
+    // Are we still in this group (we may have left or been removed)?
+    bool isGroupMember(const QString &groupId) const
+    {
+        const std::optional<GroupInfo> group = m_groups.find(groupId);
+        return group && group->members.contains(m_username);
+    }
 
 
 
@@ -88,6 +99,9 @@ public:
     void labSendReordered(const QString &peer, const QStringList &texts, Done done);
     // A group message with a member list the sender made up (to show GroupStore rejecting it).
     void labSendForgedGroup(const QString &peer, const GroupInfo &group, const QString &text, Done done);
+    // A "remove" from someone who isn't the owner (to show GroupStore rejecting it): sent to all
+    // members, without asking our own GroupStore first.
+    void labForgeRemove(const QString &groupId, const QString &member, Done done);
 
     QString username() const { return m_username; }
 
@@ -113,6 +127,8 @@ signals:
     void groupChanged(const QString &groupId);
     // `by` added `added` to the group (by may be us; added may be just us: we were invited).
     void groupMembersAdded(const QString &groupId, const QString &by, const QStringList &added);
+    // `by` removed `removed` (the owner), or left (then removed == [by]).
+    void groupMembersRemoved(const QString &groupId, const QString &by, const QStringList &removed);
 
     void outgoingChanged(const QString &localId, ChatEngine::Outgoing state, const QString &detail);
     // X3DH with this peer started (true) / finished (false).
@@ -128,6 +144,7 @@ private:
         QString text;
         QString serverId;
         std::optional <GroupInfo> group;    // set for one member's copy of a group message
+        std::optional <GroupEvent> event {}; // a membership change (then the text is empty)
     };
     // one group message = one copy per member. Their states make up the ticks of the whole message.
     struct GroupSend
@@ -144,6 +161,8 @@ private:
 
     void ensureSession(const QString &peer, SessionDone done);
     std::optional<EncryptedMessage> encryptFor(const QString &peer, const Envelope &envelope, QString *error = nullptr);
+    // A membership change goes to `peers` through the normal queue (X3DH, offline handling).
+    void sendGroupEvent(const QStringList &peers, const GroupInfo &group, const GroupEvent &event);
     void sendEnvelopeTo(QStringList peers, const Envelope &envelope, Done done);
     // Every state change of an outgoing message goes through here (group copies are summed up)
     void report(const QString &localId, Outgoing state, const QString &detail);

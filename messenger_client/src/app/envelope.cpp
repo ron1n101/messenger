@@ -15,8 +15,17 @@ Bytes EnvelopeCodec::encode (const Envelope &envelope)
         json.insert("group", QJsonObject{
             {"id", envelope.group->id},
             {"name", envelope.group->name},
-            {"members", QJsonArray::fromStringList(envelope.group->members)}
+            {"members", QJsonArray::fromStringList(envelope.group->members)},
+            {"owner", envelope.group->owner}
         });
+        if (envelope.event)
+        {
+            static const char *kTypes[] = {"add", "remove", "leave"};
+            json.insert("event", QJsonObject{
+                {"type", kTypes[static_cast<int>(envelope.event->type)]},
+                {"members", QJsonArray::fromStringList(envelope.event->members)}
+            });
+        }
     }
 
     // convert to compact JSON bytes
@@ -72,7 +81,41 @@ Envelope EnvelopeCodec::decode(const Bytes &plaintext)
         {
             throw ProtocolFormatError ("envelope: need 2 more members for create the group");
         }
+        // older messages have no owner: then it's whoever created the list (always first)
+        info.owner = group.value("owner").toString();
+        if (info.owner.isEmpty())
+        {
+            info.owner = info.members.first();
+        }
         envelope.group = info;
+
+        if (json.contains("event"))
+        {
+            const QJsonObject event = json.value("event").toObject();
+            const QString type = event.value("type").toString();
+            GroupEvent parsed;
+            if (type == "add") parsed.type = GroupEvent::Type::Add;
+            else if (type == "remove") parsed.type = GroupEvent::Type::Remove;
+            else if (type == "leave") parsed.type = GroupEvent::Type::Leave;
+            else throw ProtocolFormatError("envelope: unknown group event");
+            for (const QJsonValue &member : event.value("members").toArray())
+            {
+                if (!member.isString() || member.toString().isEmpty())
+                {
+                    throw ProtocolFormatError("envelope: empty name in a group event");
+                }
+                parsed.members.append(member.toString());
+            }
+            if (parsed.members.isEmpty())
+            {
+                throw ProtocolFormatError("envelope: group event without members");
+            }
+            envelope.event = parsed;
+        }
+    }
+    else if (json.contains("event"))
+    {
+        throw ProtocolFormatError("envelope: group event without a group");
     }
 
     return envelope;

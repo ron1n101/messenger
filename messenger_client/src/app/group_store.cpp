@@ -29,7 +29,7 @@ GroupInfo GroupStore::create(const QString &name, const QStringList &others)
     }
 
     // collect GroupInfo with new uuid, save and return
-    GroupInfo group{QUuid::createUuid().toString(QUuid::WithoutBraces), name, members};
+    GroupInfo group{QUuid::createUuid().toString(QUuid::WithoutBraces), name, members, m_self};
     m_groups.insert(group.id, group);
     return group;
 }
@@ -48,57 +48,92 @@ QList <GroupInfo> GroupStore::all() const
     return m_groups.values();
 }
 
-GroupStore::Verdict GroupStore::accept(const QString &sender, const GroupInfo &info)
+GroupStore::Verdict GroupStore::accept(const QString &sender, const GroupInfo &info,
+                                       const std::optional<GroupEvent> &event)
 {
-    // if message not for me
-    if(!info.members.contains(m_self))
-    {
-        return Verdict::NotForMe;
-    }
+    using Type = GroupEvent::Type;
+    const auto known = m_groups.find(info.id);
 
-    // if sender send the message to group, but he not a member of this group
-    if (!info.members.contains(sender))
+    // ---- a group we don't know yet: believe the list if we and the sender are in it ----
+    if (known == m_groups.end())
     {
-        return Verdict::NotAMember;
-    }
-
-    // group new
-    const auto known = m_groups.constFind(info.id);
-    if (known == m_groups.constEnd())
-    {
-        m_groups.insert(info.id, info);
+        if (!info.members.contains(m_self) || (event && event->type != Type::Add))
+        {
+            return Verdict::NotForMe;  // not ours, or news about a group we were never in
+        }
+        if (!info.members.contains(sender))
+        {
+            return Verdict::NotAMember;
+        }
+        GroupInfo stored = info;
+        if (stored.owner.isEmpty())
+        {
+            stored.owner = stored.members.first();
+        }
+        m_groups.insert(stored.id, stored);
         return Verdict::Created;
     }
 
-    // sender doenst exist in saved list
+    // ---- a group we know: only its current members speak for it (strangers, removed, left) ----
     if (!known->members.contains(sender))
     {
         return Verdict::NotAMember;
     }
-    // compare and solve accepted or updated
+    QSet<QString> &gone = m_gone[info.id];
+    GroupInfo updated = *known;
 
-    // members are only added: keep ours in their order, append the ones that are new
-    GroupInfo merged = *known;
-    for (const QString &member : info.members)
+    if (!event || event->type == Type::Add)
     {
-        if (!merged.members.contains(member))
+        if (event)
         {
-            merged.members.append(member);
+            // an explicit "add": the people are welcome again, even if they were removed or left
+            for (const QString &member : event->members) gone.remove(member);
+        }
+        const bool weAreBack = event && event->members.contains(m_self);
+        if (!known->members.contains(m_self) && !weAreBack)
+        {
+            return Verdict::NotForMe;  // we left or were removed
+        }
+        // lists only grow (an older list just lacks the newest members),
+        // but nobody who was removed or left comes back without an explicit "add"
+        for (const QString &member : info.members)
+        {
+            if (!gone.contains(member) && !updated.members.contains(member))
+            {
+                updated.members.append(member);
+            }
+        }
+        updated.name = info.name;
+    }
+    else
+    {
+        if (event->type == Type::Leave && event->members != QStringList {sender})
+        {
+            return Verdict::NotTheOwner;  // "leave" is only for yourself
+        }
+        if (event->type == Type::Remove && (sender != known->owner || event->members.contains(sender)))
+        {
+            return Verdict::NotTheOwner;  // only the owner removes, and not himself (he leaves)
+        }
+        for (const QString &member : event->members)
+        {
+            updated.members.removeAll(member);
+            gone.insert(member);
         }
     }
-    merged.name = info.name;
-    if (merged == *known)
+
+    if (updated == *known)
     {
         return Verdict::Accepted;
     }
-    m_groups.insert(info.id, merged);
+    *known = updated;
     return Verdict::Updated;
 }
 
 std::optional<GroupInfo> GroupStore::addMembers(const QString &id, const QStringList &names)
 {
     const auto known = m_groups.find(id);
-    if (known == m_groups.end())
+    if (known == m_groups.end() || !known->members.contains(m_self))
     {
         return std::nullopt;
     }
@@ -109,6 +144,7 @@ std::optional<GroupInfo> GroupStore::addMembers(const QString &id, const QString
         if (!name.isEmpty() && !updated.members.contains(name))
         {
             updated.members.append(name);
+            m_gone[id].remove(name);
         }
     }
     if (updated.members.size() == known->members.size())
@@ -117,4 +153,28 @@ std::optional<GroupInfo> GroupStore::addMembers(const QString &id, const QString
     }
     *known = updated;
     return updated;
+}
+
+std::optional<GroupInfo> GroupStore::removeMember(const QString &id, const QString &member)
+{
+    const auto known = m_groups.find(id);
+    if (known == m_groups.end() || known->owner != m_self || member == m_self || !known->members.contains(member))
+    {
+        return std::nullopt;
+    }
+    known->members.removeAll(member);
+    m_gone[id].insert(member);
+    return *known;
+}
+
+std::optional<GroupInfo> GroupStore::leave(const QString &id)
+{
+    const auto known = m_groups.find(id);
+    if (known == m_groups.end() || !known->members.contains(m_self))
+    {
+        return std::nullopt;
+    }
+    known->members.removeAll(m_self);
+    m_gone[id].insert(m_self);
+    return *known;
 }
