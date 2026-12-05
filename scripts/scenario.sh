@@ -5,7 +5,8 @@
 #   scripts/scenario.sh replay    - the same ciphertext delivered twice
 #   scripts/scenario.sh tamper    - ciphertext modified in transit
 #   scripts/scenario.sh reorder   - messages arrive in reverse order
-#   scripts/scenario.sh group     - a group of three; an outsider tries to add himself
+#   scripts/scenario.sh group     - a group of three; an outsider tries to add himself; dave is added later,
+#                                  carol is removed, dave leaves, bob tries to remove the owner
 #   scripts/scenario.sh all       - all five, one after another
 #
 # Every run gets a clean temporary database and its own server on $PORT (8765 by default);
@@ -132,18 +133,37 @@ EOF
 Всім привіт від Аліси!
 /wait 7000
 Друге повідомлення в групу.
-/wait 3000
+/add dave
+/wait 2500
+Вітаємо Дейва в групі!
+/wait 4000
+/remove carol
+/wait 1500
+Після видалення Керол.
+/wait 6500
 /quit
 EOF
         cat > "$dir/bob.cmds" <<'EOF'
-/wait 13000
+/wait 19500
+/group Диплом
+/forgeremove alice
+/wait 3500
 /quit
 EOF
         cat > "$dir/carol.cmds" <<'EOF'
 /wait 4500
 /group Диплом
 Привіт від Керол!
-/wait 8000
+/wait 19000
+/quit
+EOF
+        cat > "$dir/dave.cmds" <<'EOF'
+/wait 13500
+/group Диплом
+Привіт, я Дейв!
+/wait 4500
+/leave
+/wait 3000
 /quit
 EOF
         # mallory.cmds is written while the scenario runs: she needs the real group id
@@ -242,6 +262,21 @@ verify() {
         check "The group still works after the attempt" decrypted_once "$bob" "Друге повідомлення в групу."
         check "The server never saw the group name or the texts" \
             bash -c "! grep -qF 'Диплом' '$server' && ! grep -qF 'Керол' '$server'"
+        local dave="$dir/dave.log"
+        check "Dave learned about the group from Alice's membership update" \
+            has_line_re "$dave" "alice (adds to|додає до) «Диплом»: dave"
+        check "Dave got the message sent after he was added" decrypted_once "$dave" "Вітаємо Дейва в групі!"
+        check "Dave didn't get the messages from before he joined" never_decrypted "$dave" "Всім привіт від Аліси!"
+        check "Bob got Dave's message" decrypted_once "$bob" "Привіт, я Дейв!"
+        check "Carol got Dave's message" decrypted_once "$carol" "Привіт, я Дейв!"
+        check "Carol learned that Alice (the owner) removed her" \
+            has_line_re "$carol" "alice (removes from|видаляє з) «Диплом»: carol"
+        check "Bob got the message sent after the removal" decrypted_once "$bob" "Після видалення Керол."
+        check "Carol never got the message sent after her removal" never_decrypted "$carol" "Після видалення Керол."
+        check "Alice and Bob saw Dave leave" \
+            bash -c "grep -qE 'dave (leaves|виходить з) «Диплом»' '$alice' && grep -qE 'dave (leaves|виходить з) «Диплом»' '$bob'"
+        check "Bob's attempt to remove the owner was rejected" \
+            has_line_re "$alice" "REJECTED.*(only the owner|лише творець)"
         ;;
     reorder)
         check "Received in reverse order: Третє, Друге, Перше" \
@@ -259,10 +294,10 @@ verify() {
 
 # ---------------------------------------------------------------- running
 
-# alice, bob and carol in the background; mallory joins later, once alice's log shows the group id.
+# alice, bob, carol and dave in the background; mallory joins later, once alice's log shows the group id.
 run_group() {
     local dir="$1" pids=() who
-    for who in bob carol alice; do
+    for who in bob carol dave alice; do
         "$CLI" --server "$SERVER_URL" --user "$who" --password "$PASSWORD" --lab --lang "$LANGUAGE" \
             < "$dir/$who.cmds" > "$dir/$who.log" 2>&1 &
         pids+=($!)

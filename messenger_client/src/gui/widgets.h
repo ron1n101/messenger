@@ -3,6 +3,7 @@
 #include <QTimer>
 #include <QVariantAnimation>
 #include <QWidget>
+class HoverFader;
 
 // Small building blocks used both in the login window and in the chat.
 
@@ -72,6 +73,7 @@ private:
     bool m_available = true;
     int m_angle = 0;
     QTimer m_spin;
+    HoverFader *m_fader = nullptr;
 };
 
 // Red error banner with a "!" badge.

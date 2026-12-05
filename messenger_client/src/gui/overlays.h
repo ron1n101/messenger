@@ -1,11 +1,15 @@
 #pragma once
+#include <QGraphicsOpacityEffect>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QWidget>
 #include <functional>
 
 class Avatar;
 class IconButton;
 class Panel;
+class PillButton;
+struct GroupInfo;
 class PillLineEdit;
 class QLabel;
 class QVBoxLayout;
@@ -33,10 +37,16 @@ protected:
 
 private:
     void placeCard();
+    void animateTo(qreal target);
 
     Panel *m_card = nullptr;
     QVBoxLayout *m_body = nullptr;
     int m_cardWidth;
+    // Opening and closing are animated: the dim fades, the card fades in and rises a little.
+    qreal m_progress = 0;
+    bool m_closing = false;
+    QVariantAnimation m_animation;
+    QGraphicsOpacityEffect *m_cardOpacity = nullptr;
 };
 
 // "New chat": exact username -> check on the server -> "Message".
@@ -49,6 +59,7 @@ public:
 
 signals:
     void chatRequested(const QString &username);
+    void groupRequested();  // the "New group" card was clicked
 
 private:
     void lookup();
@@ -67,6 +78,48 @@ private:
     QTimer m_debounce;
     QString m_found;
     int m_request = 0;
+};
+
+// "New group": a name and the members' usernames. Every member is checked on the server
+// before the group is created; nothing is sent until the first message.
+// With `existing` it's "Add members" to that group instead: no name, only people not in it yet.
+class NewGroupOverlay : public Overlay
+{
+    Q_OBJECT
+public:
+    using Finder = NewChatOverlay::Finder;
+    NewGroupOverlay(const QString &ownName, Finder finder, QWidget *host, const GroupInfo *existing = nullptr);
+
+signals:
+    void groupCreated(const QString &name, const QStringList &members);
+
+private:
+    void submit();
+    void checkNext(int request);
+    void fail(const QString &text);
+
+    QString m_ownName;
+    Finder m_finder;
+    QStringList m_existing;  // members already in the group ("Add members"), else empty
+    PillLineEdit *m_name = nullptr;
+    PillLineEdit *m_members = nullptr;
+    QLabel *m_status = nullptr;
+    Spinner *m_spinner = nullptr;
+    PillButton *m_create = nullptr;
+    QStringList m_toCheck;   // members still to look up
+    QStringList m_checked;   // members the server knows
+    int m_request = 0;
+};
+
+// A yes/no question in the same style ("Leave the group?"). `confirmed` when the black button is pressed.
+class ConfirmOverlay : public Overlay
+{
+    Q_OBJECT
+public:
+    ConfirmOverlay(const QString &title, const QString &text, const QString &confirm, QWidget *host);
+
+signals:
+    void confirmed();
 };
 
 // "About": what this is, what it's built on, licenses (libsignal is GPL-3.0).

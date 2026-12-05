@@ -31,12 +31,18 @@ void CommandRunner::printHelp(bool labMode)
                                               "повідомлення йому; /wait <мс>; /quit",
                                               "/chat <name> - pick who to talk to; any line without '/' is "
                                               "sent to them; /wait <ms>; /quit"));
-    printLine(QStringLiteral("help"), I18n::t("групи: /newgroup <назва> <учасник> ... | /group <назва>",
-                                              "groups: /newgroup <name> <member> ... | /group <name>"));
+    printLine(QStringLiteral("help"), I18n::t("групи: /newgroup <назва> <учасник> ... | /group <назва> | /add <учасник> ... | "
+                                              "/remove <учасник> (лише творець) | /leave",
+                                              "groups: /newgroup <name> <member> ... | /group <name> | /add <member> ... | "
+                                              "/remove <member> (owner only) | /leave"));
     if (labMode)
     {
         printLine(QStringLiteral("help"), I18n::t("лабораторні: /replay | /tamper <текст> | /reorder <т1> | <т2> | <т3>",
                                                   "lab: /replay | /tamper <text> | /reorder <t1> | <t2> | <t3>"));
+        printLine(QStringLiteral("help"), I18n::t("лабораторні (групи): /forgegroup <id> <назва> <a,b,c> | <текст> | "
+                                                  "/forgeremove <учасник>",
+                                                  "lab (groups): /forgegroup <id> <name> <a,b,c> | <text> | "
+                                                  "/forgeremove <member>"));
     }
 }
 
@@ -179,6 +185,56 @@ void CommandRunner::execute(const QString &rawLine)
         }
         printLine(QStringLiteral("error"), I18n::t("невідома група: %1", "unknown group: %1").arg(argument));
         finished(false);
+        return;
+    }
+    if (command == QLatin1String("/add"))
+    {
+        // /add <member> [<member> ...] - add people to the current group (after /newgroup or /group)
+        const QStringList names = argument.split(' ', Qt::SkipEmptyParts);
+        if (m_groupId.isEmpty() || names.isEmpty())
+        {
+            printLine(QStringLiteral("error"), I18n::t("/add <учасник> [<учасник> ...] (після /newgroup або /group)",
+                                                       "/add <member> [<member> ...] (after /newgroup or /group)"));
+            finished(false);
+            return;
+        }
+        if (!m_engine.addGroupMembers(m_groupId, names))
+        {
+            printLine(QStringLiteral("error"), I18n::t("ніхто з них не новий у групі", "nobody of them is new in the group"));
+            finished(false);
+            return;
+        }
+        finished(true);
+        return;
+    }
+    if (command == QLatin1String("/remove") || command == QLatin1String("/leave")
+        || (command == QLatin1String("/forgeremove") && m_labMode))
+    {
+        // /remove <member> (the owner only) | /leave | lab: /forgeremove <member> - in the current group
+        const bool needsName = command != QLatin1String("/leave");
+        if (m_groupId.isEmpty() || (needsName && argument.isEmpty()))
+        {
+            printLine(QStringLiteral("error"), I18n::t("%1 — у поточній групі (після /newgroup або /group)",
+                                                       "%1 works in the current group (after /newgroup or /group)")
+                                                   .arg(needsName ? command + QStringLiteral(" <учасник>") : command));
+            finished(false);
+            return;
+        }
+        if (command == QLatin1String("/forgeremove"))
+        {
+            m_engine.labForgeRemove(m_groupId, argument, [this](bool ok) { finished(ok); });
+            return;
+        }
+        const bool ok = command == QLatin1String("/leave") ? m_engine.leaveGroup(m_groupId)
+                                                           : m_engine.removeGroupMember(m_groupId, argument);
+        if (!ok)
+        {
+            printLine(QStringLiteral("error"), command == QLatin1String("/leave")
+                                                   ? I18n::t("ви вже не в цій групі", "you're not in this group")
+                                                   : I18n::t("видаляти може лише творець групи, і лише її учасників",
+                                                             "only the group's owner removes, and only its members"));
+        }
+        finished(ok);
         return;
     }
     if (command == QLatin1String("/forgegroup") && m_labMode)
