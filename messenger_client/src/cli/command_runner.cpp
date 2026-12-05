@@ -31,8 +31,8 @@ void CommandRunner::printHelp(bool labMode)
                                               "повідомлення йому; /wait <мс>; /quit",
                                               "/chat <name> - pick who to talk to; any line without '/' is "
                                               "sent to them; /wait <ms>; /quit"));
-    printLine(QStringLiteral("help"), I18n::t("групи: /newgroup <назва> <учасник> ... | /group <назва>",
-                                              "groups: /newgroup <name> <member> ... | /group <name>"));
+    printLine(QStringLiteral("help"), I18n::t("групи: /newgroup <назва> <учасник> ... | /group <назва> | /add <учасник> ...",
+                                              "groups: /newgroup <name> <member> ... | /group <name> | /add <member> ..."));
     if (labMode)
     {
         printLine(QStringLiteral("help"), I18n::t("лабораторні: /replay | /tamper <текст> | /reorder <т1> | <т2> | <т3>",
@@ -179,6 +179,26 @@ void CommandRunner::execute(const QString &rawLine)
         }
         printLine(QStringLiteral("error"), I18n::t("невідома група: %1", "unknown group: %1").arg(argument));
         finished(false);
+        return;
+    }
+    if (command == QLatin1String("/add"))
+    {
+        // /add <member> [<member> ...] - add people to the current group (after /newgroup or /group)
+        const QStringList names = argument.split(' ', Qt::SkipEmptyParts);
+        if (m_groupId.isEmpty() || names.isEmpty())
+        {
+            printLine(QStringLiteral("error"), I18n::t("/add <учасник> [<учасник> ...] (після /newgroup або /group)",
+                                                       "/add <member> [<member> ...] (after /newgroup or /group)"));
+            finished(false);
+            return;
+        }
+        if (!m_engine.addGroupMembers(m_groupId, names))
+        {
+            printLine(QStringLiteral("error"), I18n::t("ніхто з них не новий у групі", "nobody of them is new in the group"));
+            finished(false);
+            return;
+        }
+        finished(true);
         return;
     }
     if (command == QLatin1String("/forgegroup") && m_labMode)

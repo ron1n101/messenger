@@ -67,6 +67,10 @@ public:
 
     // for the console: same thing with a done callback, so commands run strictly one by one.
     void sendGroupText(const QString &groupId, const QString &text, Done done);
+    // We add people to a group. Every member, old and new, gets a message with an empty text and
+    // the new member list (a membership update, not shown as a message). Returns false if the
+    // group is unknown or nobody in `names` is new. Anyone in the group may add people.
+    bool addGroupMembers(const QString &groupId, const QStringList &names);
 
 
 
@@ -107,6 +111,8 @@ signals:
     void groupMessageReceived(const QString &groupId, const QString &from, const QString &text);
     // A group we didn't know appeared, or a member renamed it / changed the members.
     void groupChanged(const QString &groupId);
+    // `by` added `added` to the group (by may be us; added may be just us: we were invited).
+    void groupMembersAdded(const QString &groupId, const QString &by, const QStringList &added);
 
     void outgoingChanged(const QString &localId, ChatEngine::Outgoing state, const QString &detail);
     // X3DH with this peer started (true) / finished (false).

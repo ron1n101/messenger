@@ -21,7 +21,7 @@ public:
     {
         Created,     // a group we didn't know yet: stored
         Accepted,    // a group we know, nothing changed
-        Updated,     // a group we know, a member changed its name or the member list: stored
+        Updated,     // a group we know, a member renamed it or added someone: stored
         NotAMember,  // the sender is not a member: REJECT the message
         NotForMe,    // we are not in the member list: REJECT the message
     };
@@ -37,8 +37,17 @@ public:
     std::optional<GroupInfo> find(const QString &id) const;
     QList<GroupInfo> all() const;
 
+    // We add people to a group we're in: names already there, our own name and empty names are
+    // skipped. Returns the updated group, or nothing if the group is unknown or nobody is new.
+    std::optional<GroupInfo> addMembers(const QString &id, const QStringList &names);
+
     // `sender` (the authenticated sender of the message, from the pairwise session) sends us
     // `info`. Decide whether to believe it, and remember it if we do.
+    //
+    // Members can only be added, never dropped: the stored list becomes the union of what we had
+    // and what came. A list without someone is just an old one (the sender hasn't heard about the
+    // new member yet) - the message is fine, the list stays as it is. Removing people would need
+    // an admin and versioned lists, which this model doesn't have.
     Verdict accept(const QString &sender, const GroupInfo &info);
 
 private:

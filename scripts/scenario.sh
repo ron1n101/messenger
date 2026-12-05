@@ -5,7 +5,7 @@
 #   scripts/scenario.sh replay    - the same ciphertext delivered twice
 #   scripts/scenario.sh tamper    - ciphertext modified in transit
 #   scripts/scenario.sh reorder   - messages arrive in reverse order
-#   scripts/scenario.sh group     - a group of three; an outsider tries to add himself
+#   scripts/scenario.sh group     - a group of three; an outsider tries to add himself; dave is added later
 #   scripts/scenario.sh all       - all five, one after another
 #
 # Every run gets a clean temporary database and its own server on $PORT (8765 by default);
@@ -132,18 +132,28 @@ EOF
 Всім привіт від Аліси!
 /wait 7000
 Друге повідомлення в групу.
-/wait 3000
+/add dave
+/wait 2500
+Вітаємо Дейва в групі!
+/wait 5000
 /quit
 EOF
         cat > "$dir/bob.cmds" <<'EOF'
-/wait 13000
+/wait 19000
 /quit
 EOF
         cat > "$dir/carol.cmds" <<'EOF'
 /wait 4500
 /group Диплом
 Привіт від Керол!
-/wait 8000
+/wait 14000
+/quit
+EOF
+        cat > "$dir/dave.cmds" <<'EOF'
+/wait 13500
+/group Диплом
+Привіт, я Дейв!
+/wait 4000
 /quit
 EOF
         # mallory.cmds is written while the scenario runs: she needs the real group id
@@ -242,6 +252,13 @@ verify() {
         check "The group still works after the attempt" decrypted_once "$bob" "Друге повідомлення в групу."
         check "The server never saw the group name or the texts" \
             bash -c "! grep -qF 'Диплом' '$server' && ! grep -qF 'Керол' '$server'"
+        local dave="$dir/dave.log"
+        check "Dave learned about the group from Alice's membership update" \
+            has_line_re "$dave" "alice (adds to|додає до) «Диплом»: dave"
+        check "Dave got the message sent after he was added" decrypted_once "$dave" "Вітаємо Дейва в групі!"
+        check "Dave didn't get the messages from before he joined" never_decrypted "$dave" "Всім привіт від Аліси!"
+        check "Bob got Dave's message" decrypted_once "$bob" "Привіт, я Дейв!"
+        check "Carol got Dave's message" decrypted_once "$carol" "Привіт, я Дейв!"
         ;;
     reorder)
         check "Received in reverse order: Третє, Друге, Перше" \
@@ -259,10 +276,10 @@ verify() {
 
 # ---------------------------------------------------------------- running
 
-# alice, bob and carol in the background; mallory joins later, once alice's log shows the group id.
+# alice, bob, carol and dave in the background; mallory joins later, once alice's log shows the group id.
 run_group() {
     local dir="$1" pids=() who
-    for who in bob carol alice; do
+    for who in bob carol dave alice; do
         "$CLI" --server "$SERVER_URL" --user "$who" --password "$PASSWORD" --lab --lang "$LANGUAGE" \
             < "$dir/$who.cmds" > "$dir/$who.log" 2>&1 &
         pids+=($!)

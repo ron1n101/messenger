@@ -100,6 +100,43 @@ TEST_CASE("accept: a member adds someone", "[groups]")
     CHECK(store.find(diploma().id)->members.contains("dave"));
 }
 
+TEST_CASE("accept: an old member list doesn't drop anyone", "[groups]")
+{
+    // carol added dave; bob's next message still carries the list without him
+    GroupStore store("alice");
+    REQUIRE(store.accept("carol", diploma({"alice", "bob", "carol", "dave"})) == V::Created);
+    CHECK(store.accept("bob", diploma()) == V::Accepted);
+    CHECK(store.find(diploma().id)->members == QStringList({"alice", "bob", "carol", "dave"}));
+}
+
+TEST_CASE("accept: lists are merged, never cut", "[groups]")
+{
+    // bob hasn't heard about dave yet, but adds erin himself
+    GroupStore store("alice");
+    REQUIRE(store.accept("carol", diploma({"alice", "bob", "carol", "dave"})) == V::Created);
+    CHECK(store.accept("bob", diploma({"alice", "bob", "carol", "erin"})) == V::Updated);
+    CHECK(store.find(diploma().id)->members == QStringList({"alice", "bob", "carol", "dave", "erin"}));
+}
+
+TEST_CASE("addMembers: we add people to a group", "[groups]")
+{
+    GroupStore store("bob");
+    REQUIRE(store.accept("alice", diploma()) == V::Created);
+    const auto updated = store.addMembers(diploma().id, {"dave", " erin ", "carol", "bob", "", "dave"});
+    REQUIRE(updated.has_value());
+    CHECK(updated->members == QStringList({"alice", "bob", "carol", "dave", "erin"}));
+    CHECK(store.find(diploma().id) == updated);
+}
+
+TEST_CASE("addMembers: nobody new, or an unknown group", "[groups]")
+{
+    GroupStore store("bob");
+    REQUIRE(store.accept("alice", diploma()) == V::Created);
+    CHECK_FALSE(store.addMembers(diploma().id, {"alice", "carol"}).has_value());
+    CHECK_FALSE(store.addMembers("no-such-group", {"dave"}).has_value());
+    CHECK(store.find(diploma().id)->members == diploma().members);
+}
+
 TEST_CASE("accept: a member renames the group", "[groups]")
 {
     GroupStore store("bob");

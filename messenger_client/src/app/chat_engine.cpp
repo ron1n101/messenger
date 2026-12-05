@@ -468,6 +468,41 @@ QString ChatEngine::sendGroupMessage(const QString &groupId, const QString &text
     return groupLocalId;
 }
 
+bool ChatEngine::addGroupMembers(const QString &groupId, const QStringList &names)
+{
+    const std::optional<GroupInfo> before = m_groups.find(groupId);
+    const std::optional<GroupInfo> group = m_groups.addMembers(groupId, names);
+    if (!before || !group)
+    {
+        return false;
+    }
+    QStringList added;
+    for (const QString &member : group->members)
+    {
+        if (!before->members.contains(member)) added << member;
+    }
+    log(QStringLiteral("group"), I18n::t("додаємо до «%1»: %2; учасники: %3", "adding to «%1»: %2; members: %3")
+                                     .arg(group->name, added.join(QStringLiteral(", ")),
+                                          group->members.join(QStringLiteral(", "))));
+
+    // The update goes to everyone (the new members learn about the group from it) as an
+    // ordinary pairwise message with an empty text, through the same queue as normal messages
+    // (X3DH with the new members, retries while offline). Its ticks aren't shown anywhere.
+    for (const QString &member : group->members)
+    {
+        if (member == m_username)
+        {
+            continue;
+        }
+        const QString copyId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        m_pending.insert(copyId, Pending {member, QString(), QString(), group});
+        QTimer::singleShot(0, this, [this, copyId]() { deliver(copyId); });
+    }
+    emit groupChanged(groupId);
+    emit groupMembersAdded(groupId, m_username, added);
+    return true;
+}
+
 void ChatEngine::sendGroupText(const QString &groupId, const QString &text, Done done)
 {
     const std::optional<GroupInfo> group = m_groups.find(groupId);
@@ -728,6 +763,7 @@ void ChatEngine::handleIncoming(const IncomingMessage &incoming)
         if (envelope.group)
         {
             // Is the sender allowed to speak for this group? (see GroupStore::accept)
+            const std::optional<GroupInfo> before = m_groups.find(envelope.group->id);
             const GroupStore::Verdict verdict = m_groups.accept(incoming.from, *envelope.group);
             if (!isAccepted(verdict))
             {
@@ -747,12 +783,46 @@ void ChatEngine::handleIncoming(const IncomingMessage &incoming)
                     log(QStringLiteral("group"), I18n::t("група «%1»: %2", "group «%1»: %2")
                                                      .arg(group.name, group.members.join(QStringLiteral(", "))));
                     emit groupChanged(group.id);
+
+                    // Who is new: everyone we didn't have; for a group we've just learned about
+                    // from a membership update, that's us (we were added to an existing group).
+                    QStringList added;
+                    if (before)
+                    {
+                        for (const QString &member : group.members)
+                        {
+                            if (!before->members.contains(member)) added << member;
+                        }
+                    }
+                    else if (text.isEmpty())
+                    {
+                        added << m_username;
+                    }
+                    if (!added.isEmpty())
+                    {
+                        log(QStringLiteral("group"), I18n::t("%1 додає до «%2»: %3", "%1 adds to «%2»: %3")
+                                                         .arg(incoming.from, group.name,
+                                                              added.join(QStringLiteral(", "))));
+                        emit groupMembersAdded(group.id, incoming.from, added);
+                    }
                 }
-                log(QStringLiteral("decrypt"),
-                    I18n::t("← %1 [%5]: %2, %3 байт → «%4»", "← %1 [%5]: %2, %3 bytes → «%4»")
-                        .arg(incoming.from, typeName(incoming.message.type))
-                        .arg(incoming.message.body.size()).arg(text, envelope.group->name));
-                emit groupMessageReceived(envelope.group->id, incoming.from, text);
+                if (text.isEmpty())
+                {
+                    // A membership update only: nothing to show as a message.
+                    log(QStringLiteral("decrypt"),
+                        I18n::t("← %1 [%4]: %2, %3 байт → оновлення складу групи",
+                                "← %1 [%4]: %2, %3 bytes → group membership update")
+                            .arg(incoming.from, typeName(incoming.message.type))
+                            .arg(incoming.message.body.size()).arg(envelope.group->name));
+                }
+                else
+                {
+                    log(QStringLiteral("decrypt"),
+                        I18n::t("← %1 [%5]: %2, %3 байт → «%4»", "← %1 [%5]: %2, %3 bytes → «%4»")
+                            .arg(incoming.from, typeName(incoming.message.type))
+                            .arg(incoming.message.body.size()).arg(text, envelope.group->name));
+                    emit groupMessageReceived(envelope.group->id, incoming.from, text);
+                }
             }
         }
         else

@@ -77,15 +77,44 @@ GroupStore::Verdict GroupStore::accept(const QString &sender, const GroupInfo &i
     }
     // compare and solve accepted or updated
 
-    const QSet<QString> before(known->members.begin(), known->members.end());
-    const QSet<QString> after(info.members.begin(), info.members.end());
-    if (before == after && known->name == info.name)
+    // members are only added: keep ours in their order, append the ones that are new
+    GroupInfo merged = *known;
+    for (const QString &member : info.members)
+    {
+        if (!merged.members.contains(member))
+        {
+            merged.members.append(member);
+        }
+    }
+    merged.name = info.name;
+    if (merged == *known)
     {
         return Verdict::Accepted;
     }
-    else
+    m_groups.insert(info.id, merged);
+    return Verdict::Updated;
+}
+
+std::optional<GroupInfo> GroupStore::addMembers(const QString &id, const QStringList &names)
+{
+    const auto known = m_groups.find(id);
+    if (known == m_groups.end())
     {
-        m_groups.insert(info.id, info);
-        return Verdict::Updated;
+        return std::nullopt;
     }
+    GroupInfo updated = *known;
+    for (const QString &raw : names)
+    {
+        const QString name = raw.trimmed();
+        if (!name.isEmpty() && !updated.members.contains(name))
+        {
+            updated.members.append(name);
+        }
+    }
+    if (updated.members.size() == known->members.size())
+    {
+        return std::nullopt;
+    }
+    *known = updated;
+    return updated;
 }
