@@ -25,6 +25,30 @@ namespace {
     }
 
     const QRegularExpression kUsernamePattern(QStringLiteral("^[A-Za-z0-9_.-]{3,64}$"));
+
+    // A panel that reacts to a click (the "New group" card).
+    class ClickablePanel : public Panel
+    {
+    public:
+        ClickablePanel(std::function<void()> onClick, QWidget *parent)
+            : Panel(22, QColor(11, 11, 11, 10), Qt::transparent, parent), m_onClick(std::move(onClick))
+        {
+        }
+
+    protected:
+        void enterEvent(QEnterEvent *) override { setFill(QColor(11, 11, 11, 20)); }
+        void leaveEvent(QEvent *) override { setFill(QColor(11, 11, 11, 10)); }
+        void mouseReleaseEvent(QMouseEvent *event) override
+        {
+            if (event->button() == Qt::LeftButton && rect().contains(event->position().toPoint()))
+            {
+                m_onClick();
+            }
+        }
+
+    private:
+        std::function<void()> m_onClick;
+    };
 }
 
 // ---- Overlay ----------------------------------------------------------------------------
@@ -175,14 +199,29 @@ NewChatOverlay::NewChatOverlay(const QString &ownName, Finder finder, QWidget *h
     statusRow->addWidget(m_status, 1);
     body()->addLayout(statusRow);
 
-    // "New group" is marked "To be soon…" in the mockup.
-    auto *group = new Panel(22, Qt::transparent, Theme::faint, card);
-    group->setDashed(true);
-    auto *groupLayout = new QVBoxLayout(group);
+    // "New group": opens its own dialog.
+    auto *group = new ClickablePanel([this]() {
+        emit groupRequested();
+        closeOverlay();
+    }, card);
+    group->setCursor(Qt::PointingHandCursor);
+    group->setToolTip(I18n::t("Створити групу з кількох користувачів", "Create a group of several users"));
+    auto *groupLayout = new QHBoxLayout(group);
     groupLayout->setContentsMargins(16, 14, 16, 14);
-    groupLayout->setSpacing(8);
-    groupLayout->addWidget(label(I18n::t("Нова група", "New group"), Theme::sans(14), Theme::ink, group));
-    groupLayout->addWidget(new SoonTag(QStringLiteral("To be soon…"), group));
+    groupLayout->setSpacing(14);
+    auto *groupIcon = new Panel(22, Theme::ink, Qt::transparent, group);
+    groupIcon->setFixedSize(44, 44);
+    auto *usersIcon = new IconWidget(QStringLiteral("users"), 20, Qt::white, 1.7, groupIcon);
+    usersIcon->move(12, 12);
+    groupLayout->addWidget(groupIcon);
+    auto *groupTexts = new QVBoxLayout();
+    groupTexts->setSpacing(2);
+    groupTexts->addWidget(label(I18n::t("Нова група", "New group"), Theme::sans(15, QFont::Medium), Theme::ink, group));
+    groupTexts->addWidget(label(I18n::t("Кожен учасник отримує власну копію, зашифровану його сесією",
+                                        "Every member gets their own copy, encrypted with their session"),
+                                Theme::sans(12), Theme::muted, group, true));
+    groupLayout->addLayout(groupTexts, 1);
+    groupLayout->addWidget(new IconWidget(QStringLiteral("plus"), 18, Theme::ink, 1.7, group));
     body()->addWidget(group);
 
     m_debounce.setSingleShot(true);
@@ -268,6 +307,140 @@ void NewChatOverlay::showResult(const QString &name, bool found, const QString &
     m_status->setText(error.isEmpty() ? I18n::t("Користувача «%1» не знайдено.", "User \"%1\" not found.").arg(name)
                                       : I18n::t("Не вдалося перевірити: %1", "Couldn't check: %1").arg(error));
     m_status->show();
+}
+
+// ---- NewGroupOverlay --------------------------------------------------------------------
+
+NewGroupOverlay::NewGroupOverlay(const QString &ownName, Finder finder, QWidget *host)
+    : Overlay(I18n::t("Нова група", "New group"), 540, host), m_ownName(ownName), m_finder(std::move(finder))
+{
+    QWidget *card = body()->parentWidget();
+    body()->addWidget(label(I18n::t("Сервер не знає про групу: кожне повідомлення шифрується окремо для кожного "
+                                    "учасника його власною сесією, а склад групи передається всередині шифротексту.",
+                                    "The server doesn't know about the group: every message is encrypted separately "
+                                    "for each member with their own session, and the member list travels inside "
+                                    "the ciphertext."),
+                            Theme::sans(14), Theme::muted, card, true));
+
+    m_name = new PillLineEdit(I18n::t("назва групи", "group name"), false, card);
+    m_name->setMaxLength(64);
+    body()->addWidget(m_name);
+
+    m_members = new PillLineEdit(I18n::t("учасники через кому: bob, carol", "members, comma separated: bob, carol"),
+                                 true, card);
+    m_members->setMaxLength(1024);
+    body()->addWidget(m_members);
+
+    auto *statusRow = new QHBoxLayout();
+    statusRow->setContentsMargins(8, 0, 8, 0);
+    statusRow->setSpacing(10);
+    m_spinner = new Spinner(14, Theme::softLine, Theme::ink, card);
+    m_spinner->hide();
+    m_status = label(QString(), Theme::sans(13), Theme::muted, card, true);
+    m_status->hide();
+    statusRow->addWidget(m_spinner);
+    statusRow->addWidget(m_status, 1);
+    body()->addLayout(statusRow);
+
+    m_create = new PillButton(I18n::t("Створити групу", "Create group"), card);
+    m_create->setFixedHeight(48);
+    body()->addWidget(m_create);
+
+    connect(m_create, &PillButton::clicked, this, &NewGroupOverlay::submit);
+    connect(m_name, &QLineEdit::returnPressed, this, [this]() { m_members->setFocus(); });
+    connect(m_members, &QLineEdit::returnPressed, this, &NewGroupOverlay::submit);
+    for (PillLineEdit *field : {m_name, m_members})
+    {
+        connect(field, &QLineEdit::textEdited, this, [this, field]() {
+            field->setError(false);
+            ++m_request;  // an answer for the old text no longer counts
+            m_spinner->hide();
+            m_create->setLoading(false);
+            m_status->hide();
+        });
+    }
+    QTimer::singleShot(0, m_name, qOverload<>(&QWidget::setFocus));
+}
+
+void NewGroupOverlay::fail(const QString &text)
+{
+    m_spinner->hide();
+    m_create->setLoading(false);
+    m_status->setText(text);
+    m_status->setStyleSheet(QStringLiteral("color: #b3261e;"));
+    m_status->show();
+}
+
+void NewGroupOverlay::submit()
+{
+    const QString name = m_name->text().simplified();
+    if (name.isEmpty())
+    {
+        m_name->setError(true);
+        fail(I18n::t("Вкажіть назву групи.", "Give the group a name."));
+        return;
+    }
+
+    // "bob, carol dave" -> [bob, carol, dave]; repeats and our own name are dropped.
+    QStringList members;
+    const QStringList parts = m_members->text().split(QRegularExpression(QStringLiteral("[,;\\s]+")), Qt::SkipEmptyParts);
+    for (const QString &part : parts)
+    {
+        if (!kUsernamePattern.match(part).hasMatch())
+        {
+            m_members->setError(true);
+            fail(I18n::t("«%1» — не ім'я користувача: від 3 до 64 символів, латинські літери, цифри, «_», «.», «-».",
+                         "\"%1\" isn't a username: 3 to 64 characters, Latin letters, digits, \"_\", \".\", \"-\".")
+                     .arg(part));
+            return;
+        }
+        if (part != m_ownName && !members.contains(part))
+        {
+            members.append(part);
+        }
+    }
+    if (members.isEmpty())
+    {
+        m_members->setError(true);
+        fail(I18n::t("Додайте хоча б одного учасника, крім себе.", "Add at least one member besides yourself."));
+        return;
+    }
+
+    m_toCheck = members;
+    m_checked.clear();
+    m_create->setLoading(true);
+    m_spinner->show();
+    checkNext(++m_request);
+}
+
+void NewGroupOverlay::checkNext(int request)
+{
+    if (m_toCheck.isEmpty())
+    {
+        emit groupCreated(m_name->text().simplified(), m_checked);
+        closeOverlay();
+        return;
+    }
+    const QString member = m_toCheck.takeFirst();
+    m_status->setText(I18n::t("Перевіряємо %1…", "Checking %1…").arg(member));
+    m_status->setStyleSheet(QString());
+    m_status->show();
+    QPointer<NewGroupOverlay> self(this);
+    m_finder(member, [self, request, member](bool found, const QString &error) {
+        if (!self || request != self->m_request)
+        {
+            return;  // the dialog was closed or the text changed
+        }
+        if (!found)
+        {
+            self->m_members->setError(true);
+            self->fail(error.isEmpty() ? I18n::t("Користувача «%1» не знайдено.", "User \"%1\" not found.").arg(member)
+                                       : I18n::t("Не вдалося перевірити %1: %2", "Couldn't check %1: %2").arg(member, error));
+            return;
+        }
+        self->m_checked.append(member);
+        self->checkNext(request);
+    });
 }
 
 // ---- AboutOverlay -----------------------------------------------------------------------

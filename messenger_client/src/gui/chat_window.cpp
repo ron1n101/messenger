@@ -188,11 +188,13 @@ ChatWindow::ChatWindow(ChatEngine *engine, QWidget *parent) : QWidget(parent), m
     // Engine signals.
     ChatEngine *e = m_engine.get();
     connect(e, &ChatEngine::messageReceived, this, &ChatWindow::onReceived);
+    connect(e, &ChatEngine::groupMessageReceived, this, &ChatWindow::onGroupReceived);
+    connect(e, &ChatEngine::groupChanged, this, &ChatWindow::onGroupChanged);
     connect(e, &ChatEngine::messageRejected, this, &ChatWindow::onRejected);
     connect(e, &ChatEngine::outgoingChanged, this, &ChatWindow::onOutgoing);
     connect(e, &ChatEngine::sessionSetup, this, &ChatWindow::onSessionSetup);
     connect(e, &ChatEngine::sessionEstablished, this, [this](const QString &peer) {
-        if (peer == m_current) updateAside();
+        if (currentInvolves(peer)) updateAside();
     });
     connect(e, &ChatEngine::connectionChanged, this, &ChatWindow::onConnection);
     connect(e, &ChatEngine::logLine, this, [this](const QString &tag, const QString &text) {
@@ -273,13 +275,32 @@ QWidget *ChatWindow::buildList()
     auto *filters = new QHBoxLayout();
     filters->setContentsMargins(4, 0, 4, 0);
     filters->setSpacing(8);
-    auto *all = label(I18n::t("Усі", "All"), Theme::sans(13, QFont::Medium), Qt::white, section);
-    all->setAlignment(Qt::AlignCenter);
-    all->setFixedSize(58, 36);
-    all->setStyleSheet(QStringLiteral("background: #0b0b0b; border-radius: 18px;"));
+    // "All" / "Groups": the selected chip is black.
+    auto chip = [section](const QString &text) {
+        auto *button = new QPushButton(text, section);
+        button->setCheckable(true);
+        button->setAutoExclusive(true);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setFont(Theme::sans(13, QFont::Medium));
+        button->setFixedHeight(36);
+        button->setMinimumWidth(58);
+        button->setStyleSheet(QStringLiteral(
+            "QPushButton { background: transparent; color: #0b0b0b; border: 1px solid #d3d3d7;"
+            " border-radius: 18px; padding: 0 16px; }"
+            "QPushButton:hover { border-color: #0b0b0b; }"
+            "QPushButton:checked { background: #0b0b0b; color: #ffffff; border-color: #0b0b0b; }"));
+        return button;
+    };
+    auto *all = chip(I18n::t("Усі", "All"));
+    auto *groups = chip(I18n::t("Групи", "Groups"));
+    all->setChecked(true);
     filters->addWidget(all);
-    filters->addWidget(new SoonTag(I18n::t("Групи · To be soon…", "Groups · To be soon…"), section));
+    filters->addWidget(groups);
     filters->addStretch();
+    connect(groups, &QPushButton::toggled, this, [this](bool checked) {
+        m_groupsOnly = checked;
+        refreshList();
+    });
     layout->addLayout(filters);
 
     auto *scroll = transparentScroll(section);
@@ -291,8 +312,8 @@ QWidget *ChatWindow::buildList()
     scroll->setWidget(m_listHost);
     layout->addWidget(scroll, 1);
 
-    m_listEmpty = label(I18n::t("Поки немає чатів.\nНатисніть «+» і знайдіть друга за ім'ям користувача.",
-                                "No chats yet.\nPress \"+\" and find a friend by username."),
+    m_listEmpty = label(I18n::t("Поки немає чатів.\nНатисніть «+», щоб знайти друга за ім'ям або створити групу.",
+                                "No chats yet.\nPress \"+\" to find a friend by username or create a group."),
                         Theme::sans(13), Theme::muted, section, true);
     m_listEmpty->setAlignment(Qt::AlignCenter);
     m_listEmpty->setContentsMargins(12, 0, 12, 0);
@@ -351,7 +372,8 @@ QWidget *ChatWindow::buildChatView()
     auto *secure = new QHBoxLayout();
     secure->setSpacing(8);
     secure->addWidget(new IconWidget(QStringLiteral("lock"), 13, Theme::muted, 1.8, header));
-    secure->addWidget(label(I18n::t("наскрізне шифрування", "end-to-end encrypted"), Theme::sans(13), Theme::muted, header));
+    m_headerNote = label(I18n::t("наскрізне шифрування", "end-to-end encrypted"), Theme::sans(13), Theme::muted, header);
+    secure->addWidget(m_headerNote);
     secure->addStretch();
     who->addLayout(secure);
     headerRow->addLayout(who, 1);
@@ -492,6 +514,18 @@ QWidget *ChatWindow::buildAside()
     sessionRow->addLayout(sessionTexts, 1);
     layout->addWidget(m_sessionCard);
 
+    // Group members (only for a group): who's in it and whether we have a session with each.
+    m_membersCard = new Panel(22, QColor(11, 11, 11, 10), Qt::transparent, info);
+    auto *membersLayout = new QVBoxLayout(m_membersCard);
+    membersLayout->setContentsMargins(16, 12, 16, 14);
+    membersLayout->setSpacing(8);
+    membersLayout->addWidget(label(I18n::t("УЧАСНИКИ", "MEMBERS"), Theme::mono(11), Theme::muted, m_membersCard));
+    m_membersList = label(QString(), Theme::sans(13), Theme::ink, m_membersCard, true);
+    m_membersList->setTextFormat(Qt::RichText);
+    membersLayout->addWidget(m_membersList);
+    m_membersCard->hide();
+    layout->addWidget(m_membersCard);
+
     // Safety Number is "To be soon…" (digits hidden, like in the mockup).
     auto *safety = new Panel(22, Qt::transparent, Theme::faint, info);
     safety->setDashed(true);
@@ -509,6 +543,7 @@ QWidget *ChatWindow::buildAside()
     safetyLayout->addWidget(label(QStringLiteral("••••• ••••• •••••"), hidden, alpha(Theme::faint, 150), safety));
     safetyLayout->addWidget(new SoonTag(QStringLiteral("To be soon…"), safety));
     layout->addWidget(safety);
+    m_safetyCard = safety;
 
     layout->addWidget(soonRow(I18n::t("Спільні медіа та файли", "Shared media and files"), info));
     layout->addWidget(soonRow(I18n::t("Зникаючі повідомлення", "Disappearing messages"), info));
@@ -564,17 +599,53 @@ QWidget *ChatWindow::buildAside()
 
 // ------------------------------------------------------------------ model
 
-ChatWindow::Conversation &ChatWindow::conversation(const QString &peer)
+ChatWindow::Conversation &ChatWindow::conversation(const QString &key)
 {
-    auto it = m_conversations.find(peer);
+    auto it = m_conversations.find(key);
     if (it == m_conversations.end())
     {
-        it = m_conversations.insert(peer, Conversation {peer, {}, 0, QDateTime::currentDateTime()});
-        auto *row = new ChatRow(peer, m_listHost);
+        Conversation chat;
+        chat.key = key;
+        chat.title = key;
+        chat.lastActivity = QDateTime::currentDateTime();
+        if (key.startsWith(QStringLiteral("group:")))
+        {
+            chat.groupId = key.mid(6);
+            if (const std::optional<GroupInfo> group = m_engine->findGroup(chat.groupId))
+            {
+                chat.title = group->name;
+            }
+        }
+        it = m_conversations.insert(key, chat);
+        auto *row = new ChatRow(key, chat.title, !chat.groupId.isEmpty(), m_listHost);
         connect(row, &ChatRow::clicked, this, &ChatWindow::openChat);
-        m_rows.insert(peer, row);
+        m_rows.insert(key, row);
     }
     return it.value();
+}
+
+std::optional<GroupInfo> ChatWindow::currentGroup() const
+{
+    const auto it = m_conversations.constFind(m_current);
+    if (it == m_conversations.constEnd() || it->groupId.isEmpty())
+    {
+        return std::nullopt;
+    }
+    return m_engine->findGroup(it->groupId);
+}
+
+bool ChatWindow::currentInvolves(const QString &peer) const
+{
+    if (peer.isEmpty() || m_current.isEmpty())
+    {
+        return false;
+    }
+    if (peer == m_current)
+    {
+        return true;
+    }
+    const std::optional<GroupInfo> group = currentGroup();
+    return group && group->members.contains(peer);
 }
 
 void ChatWindow::refreshList()
@@ -594,8 +665,9 @@ void ChatWindow::refreshList()
     for (int i = 0; i < ordered.size(); ++i)
     {
         Conversation *item = ordered.at(i);
-        ChatRow *row = m_rows.value(item->peer);
-        const bool match = filter.isEmpty() || item->peer.contains(filter, Qt::CaseInsensitive);
+        ChatRow *row = m_rows.value(item->key);
+        const bool match = (filter.isEmpty() || item->title.contains(filter, Qt::CaseInsensitive))
+                           && (!m_groupsOnly || !item->groupId.isEmpty());
         m_listLayout->insertWidget(m_listLayout->count() - 1, row);
         row->setVisible(match);
         visible += match ? 1 : 0;
@@ -605,28 +677,32 @@ void ChatWindow::refreshList()
         for (auto it = item->messages.crbegin(); it != item->messages.crend(); ++it)
         {
             preview = it->notice ? I18n::t("Повідомлення відхилено", "Message rejected") : it->text;
+            if (!it->notice && !item->groupId.isEmpty())
+            {
+                // In a group, say who wrote it.
+                preview = (it->mine ? I18n::t("Ви", "You") : it->sender) + QStringLiteral(": ") + preview;
+            }
             time = it->time;
             break;
         }
         row->setPreview(preview, time);
         row->setUnread(item->unread);
-        row->setSelected(item->peer == m_current);
+        row->setSelected(item->key == m_current);
     }
     const bool none = m_conversations.isEmpty();
-    m_listEmpty->setText(none ? I18n::t("Поки немає чатів.\nНатисніть «+» і знайдіть друга за ім'ям користувача.",
-                                        "No chats yet.\nPress \"+\" and find a friend by username.")
+    m_listEmpty->setText(none ? I18n::t("Поки немає чатів.\nНатисніть «+», щоб знайти друга за ім'ям або створити групу.",
+                                        "No chats yet.\nPress \"+\" to find a friend by username or create a group.")
                               : I18n::t("Нічого не знайдено.", "Nothing found."));
     m_listEmpty->setVisible(visible == 0);
     m_listHost->parentWidget()->parentWidget()->setVisible(visible > 0);
 }
 
-void ChatWindow::openChat(const QString &peer)
+void ChatWindow::openChat(const QString &key)
 {
-    Conversation &chat = conversation(peer);
+    Conversation &chat = conversation(key);
     chat.unread = 0;
-    m_current = peer;
-    m_headerAvatar->setName(peer);
-    m_headerName->setText(peer);
+    m_current = key;
+    updateHeader();
     renderMessages();
     updateAside();
     updateOffline();
@@ -634,6 +710,23 @@ void ChatWindow::openChat(const QString &peer)
     m_aside->show();
     refreshList();
     m_composer->setFocus();
+}
+
+void ChatWindow::updateHeader()
+{
+    const Conversation &chat = conversation(m_current);
+    const std::optional<GroupInfo> group = currentGroup();
+    m_headerAvatar->setName(chat.title);
+    m_asideAvatar->setName(chat.title);
+    if (group)
+    {
+        // Groups get a black avatar, like their row in the list.
+        m_headerAvatar->setColors(Theme::ink, Qt::white);
+        m_asideAvatar->setColors(Theme::ink, Qt::white);
+    }
+    m_headerName->setText(chat.title);
+    m_headerNote->setText(group ? I18n::t("група · учасників: %1", "group · %1 members").arg(group->members.size())
+                                : I18n::t("наскрізне шифрування", "end-to-end encrypted"));
 }
 
 void ChatWindow::renderMessages()
@@ -663,16 +756,18 @@ void ChatWindow::renderMessages()
     }
     if (chat.messages.isEmpty())
     {
-        m_messagesLayout->insertWidget(
-            m_messagesLayout->count() - 1,
-            new NoticePill(NoticePill::Kind::Info,
-                           I18n::t("Перше повідомлення встановить захищену сесію (X3DH)",
-                                   "The first message will set up a secure session (X3DH)"), m_messagesHost),
-            0, Qt::AlignHCenter);
+        const QString hint = chat.groupId.isEmpty()
+                                 ? I18n::t("Перше повідомлення встановить захищену сесію (X3DH)",
+                                           "The first message will set up a secure session (X3DH)")
+                                 : I18n::t("Кожен учасник отримає окрему копію, зашифровану його сесією",
+                                           "Every member gets a separate copy, encrypted with their session");
+        m_messagesLayout->insertWidget(m_messagesLayout->count() - 1,
+                                       new NoticePill(NoticePill::Kind::Info, hint, m_messagesHost), 0,
+                                       Qt::AlignHCenter);
     }
-    if (m_settingUp == m_current)
+    if (currentInvolves(m_settingUp))
     {
-        onSessionSetup(m_current, true);
+        onSessionSetup(m_settingUp, true);
     }
     m_scroll->setProperty("stickToBottom", true);
     scrollToBottom();
@@ -690,6 +785,10 @@ void ChatWindow::appendToView(const Message &message)
     else
     {
         auto *bubble = new MessageBubble(message.mine, message.text, message.time, m_messagesHost);
+        if (!message.mine && !message.sender.isEmpty())
+        {
+            bubble->setSender(message.sender);
+        }
         if (message.mine)
         {
             bubble->setState(message.state, message.detail);
@@ -724,14 +823,24 @@ void ChatWindow::sendCurrent()
     {
         return;
     }
+    const QString key = m_current;
+    const QString groupId = conversation(key).groupId;
+    const QString localId = groupId.isEmpty() ? m_engine->sendMessage(key, text)
+                                              : m_engine->sendGroupMessage(groupId, text);
+    if (localId.isEmpty())
+    {
+        return;  // the group is gone (can't happen in the GUI, but don't lose the text)
+    }
     m_composer->clear();
-    const QString peer = m_current;
-    const QString localId = m_engine->sendMessage(peer, text);
-    m_localToPeer.insert(localId, peer);
+    m_localToChat.insert(localId, key);
 
-    Conversation &chat = conversation(peer);
+    Conversation &chat = conversation(key);
     const bool firstToday = chat.messages.isEmpty() || chat.messages.last().time.date() != QDate::currentDate();
-    Message message {localId, true, false, text, QDateTime::currentDateTime(), ChatEngine::Outgoing::Pending, QString()};
+    Message message;
+    message.localId = localId;
+    message.mine = true;
+    message.text = text;
+    message.time = QDateTime::currentDateTime();
     chat.messages.push_back(message);
     chat.lastActivity = message.time;
     if (firstToday)
@@ -753,16 +862,51 @@ void ChatWindow::updateAside()
     {
         return;
     }
-    m_asideAvatar->setName(m_current);
-    m_asideName->setText(m_current);
-    m_asideHandle->setText(QStringLiteral("@") + m_current);
-    const bool session = m_engine->hasSession(m_current);
+    const Conversation &chat = conversation(m_current);
+    m_asideName->setText(chat.title);
+
+    bool session = false;
+    const std::optional<GroupInfo> group = currentGroup();
+    if (group)
+    {
+        // A group has no session of its own: one pairwise session per member.
+        int ready = 0;
+        int others = 0;
+        QStringList rows;
+        for (const QString &member : group->members)
+        {
+            if (member == m_engine->username())
+            {
+                rows << QStringLiteral("%1 <span style='color:#8a8a90'>· %2</span>")
+                            .arg(member.toHtmlEscaped(), I18n::t("ви", "you"));
+                continue;
+            }
+            ++others;
+            const bool has = m_engine->hasSession(member);
+            ready += has ? 1 : 0;
+            rows << QStringLiteral("%1 <span style='color:#8a8a90'>· %2</span>")
+                        .arg(member.toHtmlEscaped(), has ? I18n::t("сесія є", "session")
+                                                         : I18n::t("сесії ще немає", "no session yet"));
+        }
+        session = ready == others;
+        m_asideHandle->setText(I18n::t("група · учасників: %1", "group · %1 members").arg(group->members.size()));
+        m_membersList->setText(rows.join(QStringLiteral("<br>")));
+        m_sessionTitle->setText(I18n::t("Сесії: %1 з %2", "Sessions: %1 of %2").arg(ready).arg(others));
+        m_sessionNote->setText(I18n::t("ПОПАРНО З КОЖНИМ УЧАСНИКОМ", "PAIRWISE WITH EVERY MEMBER"));
+    }
+    else
+    {
+        session = m_engine->hasSession(m_current);
+        m_asideHandle->setText(QStringLiteral("@") + m_current);
+        m_sessionTitle->setText(session ? I18n::t("Сесію встановлено", "Session established")
+                                        : I18n::t("Сесії ще немає", "No session yet"));
+        m_sessionNote->setText(session ? I18n::t("X3DH · НАСКРІЗНЕ ШИФРУВАННЯ", "X3DH · END-TO-END ENCRYPTED")
+                                       : I18n::t("З'ЯВИТЬСЯ З ПЕРШИМ ПОВІДОМЛЕННЯМ", "COMES WITH THE FIRST MESSAGE"));
+    }
+    m_membersCard->setVisible(group.has_value());
+    m_safetyCard->setVisible(!group);
     m_sessionCard->setFill(session ? Theme::ink : QColor(255, 255, 255, 200));
     m_sessionIcon->setColor(session ? QColor(Qt::white) : Theme::ink);
-    m_sessionTitle->setText(session ? I18n::t("Сесію встановлено", "Session established")
-                                    : I18n::t("Сесії ще немає", "No session yet"));
-    m_sessionNote->setText(session ? I18n::t("X3DH · НАСКРІЗНЕ ШИФРУВАННЯ", "X3DH · END-TO-END ENCRYPTED")
-                                   : I18n::t("З'ЯВИТЬСЯ З ПЕРШИМ ПОВІДОМЛЕННЯМ", "COMES WITH THE FIRST MESSAGE"));
     QPalette titlePalette = m_sessionTitle->palette();
     titlePalette.setColor(QPalette::WindowText, session ? QColor(Qt::white) : Theme::ink);
     m_sessionTitle->setPalette(titlePalette);
@@ -806,6 +950,23 @@ void ChatWindow::showNewChat()
         },
         this);
     connect(overlay, &NewChatOverlay::chatRequested, this, &ChatWindow::openChat);
+    connect(overlay, &NewChatOverlay::groupRequested, this, &ChatWindow::showNewGroup);
+    overlay->open();
+}
+
+void ChatWindow::showNewGroup()
+{
+    ChatEngine *engine = m_engine.get();
+    auto *overlay = new NewGroupOverlay(
+        m_engine->username(),
+        [engine](const QString &name, std::function<void(bool, const QString &)> done) {
+            engine->findUser(name, std::move(done));
+        },
+        this);
+    connect(overlay, &NewGroupOverlay::groupCreated, this, [this](const QString &name, const QStringList &members) {
+        const GroupInfo group = m_engine->createGroup(name, members);
+        openChat(groupKey(group.id));
+    });
     overlay->open();
 }
 
@@ -827,16 +988,57 @@ void ChatWindow::appendLog(const QDateTime &time, const QString &tag, const QStr
 
 void ChatWindow::onReceived(const QString &from, const QString &text)
 {
-    Conversation &chat = conversation(from);
-    Message message {QString(), false, false, text, QDateTime::currentDateTime(), ChatEngine::Outgoing::Delivered,
-                     QString()};
+    Message message;
+    message.text = text;
+    message.time = QDateTime::currentDateTime();
+    message.state = ChatEngine::Outgoing::Delivered;
+    addIncoming(from, message);
+}
+
+void ChatWindow::onGroupReceived(const QString &groupId, const QString &from, const QString &text)
+{
+    Message message;
+    message.text = text;
+    message.time = QDateTime::currentDateTime();
+    message.state = ChatEngine::Outgoing::Delivered;
+    message.sender = from;
+    addIncoming(groupKey(groupId), message);
+}
+
+void ChatWindow::onGroupChanged(const QString &groupId)
+{
+    // A new group someone added us to, or a new name / member list: the engine already checked
+    // that the change came from a member (GroupStore), here we only redraw.
+    const std::optional<GroupInfo> group = m_engine->findGroup(groupId);
+    if (!group)
+    {
+        return;
+    }
+    const QString key = groupKey(groupId);
+    Conversation &chat = conversation(key);
+    chat.title = group->name;
+    if (ChatRow *row = m_rows.value(key))
+    {
+        row->setTitle(group->name);
+    }
+    if (key == m_current)
+    {
+        updateHeader();
+        updateAside();
+    }
+    refreshList();
+}
+
+void ChatWindow::addIncoming(const QString &key, const Message &message)
+{
+    Conversation &chat = conversation(key);
     const bool firstToday = chat.messages.isEmpty() || chat.messages.last().time.date() != QDate::currentDate();
     chat.messages.push_back(message);
     chat.lastActivity = message.time;
-    if (from == m_current)
+    if (key == m_current)
     {
         firstToday ? renderMessages() : appendToView(message);
-        if (m_engine->hasSession(from)) updateAside();
+        updateAside();
     }
     else
     {
@@ -867,12 +1069,12 @@ void ChatWindow::onRejected(const QString &from, const QString &reason)
 
 void ChatWindow::onOutgoing(const QString &localId, ChatEngine::Outgoing state, const QString &detail)
 {
-    const QString peer = m_localToPeer.value(localId);
-    if (peer.isEmpty())
+    const QString key = m_localToChat.value(localId);
+    if (key.isEmpty())
     {
         return;
     }
-    Conversation &chat = conversation(peer);
+    Conversation &chat = conversation(key);
     for (Message &message : chat.messages)
     {
         if (message.localId == localId)
@@ -891,9 +1093,9 @@ void ChatWindow::onOutgoing(const QString &localId, ChatEngine::Outgoing state, 
     }
     if (state == ChatEngine::Outgoing::Delivered)
     {
-        m_localToPeer.remove(localId);
+        m_localToChat.remove(localId);
     }
-    if (peer == m_current)
+    if (key == m_current)
     {
         updateAside();
     }
@@ -908,14 +1110,17 @@ void ChatWindow::onSessionSetup(const QString &peer, bool inProgress)
         m_sessionPill->deleteLater();
         m_sessionPill.clear();
     }
-    if (inProgress && peer == m_current)
+    if (inProgress && currentInvolves(peer))
     {
-        m_sessionPill = new NoticePill(NoticePill::Kind::Progress, I18n::t("ВСТАНОВЛЮЄМО ЗАХИЩЕНУ СЕСІЮ…", "SETTING UP A SECURE SESSION…"),
-                                       m_messagesHost);
+        const QString text = peer == m_current
+                                 ? I18n::t("ВСТАНОВЛЮЄМО ЗАХИЩЕНУ СЕСІЮ…", "SETTING UP A SECURE SESSION…")
+                                 : I18n::t("ВСТАНОВЛЮЄМО ЗАХИЩЕНУ СЕСІЮ З %1…", "SETTING UP A SECURE SESSION WITH %1…")
+                                       .arg(peer.toUpper());
+        m_sessionPill = new NoticePill(NoticePill::Kind::Progress, text, m_messagesHost);
         m_messagesLayout->insertWidget(m_messagesLayout->count() - 1, m_sessionPill, 0, Qt::AlignHCenter);
         scrollToBottom();
     }
-    if (!inProgress && peer == m_current)
+    if (!inProgress && currentInvolves(peer))
     {
         updateAside();
     }

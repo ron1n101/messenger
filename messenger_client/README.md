@@ -59,15 +59,19 @@ Two clients on one machine are just two `messenger_gui` processes with different
 What works: sign up (field checks, "name taken", "no connection", key generation), new chat by
 username, X3DH on the first message, messages with "sent" / "delivered" ticks, reconnecting with
 a countdown, "Not sent · Retry", chat search, the technical log (right column) and "About".
+Groups: "+" -> "New group" (a name and the members, each one checked on the server); every
+message goes to each member as a separate copy encrypted with their own session, the ticks are
+for all members together, the right column lists the members and the pairwise sessions, and a
+forged member list shows up as a rejected message. The "Groups" chip filters the chat list.
 Everything that isn't there yet is marked "To be soon…" (password sign-in, calls, attachments,
-groups, Safety Number, settings).
+Safety Number, settings).
 
 | File | What's inside |
 |---|---|
 | `src/gui/login_window.cpp` | sign in / sign up window |
 | `src/gui/chat_window.cpp` | chat window: menu, chat list, conversation, right column, log |
 | `src/gui/chat_widgets.cpp` | chat list row, message bubble, pills |
-| `src/gui/overlays.cpp` | "New chat" and "About" dialogs |
+| `src/gui/overlays.cpp` | "New chat", "New group" and "About" dialogs |
 | `src/gui/theme.cpp` | colors, fonts, mockup icons (SVG paths), shared widgets |
 | `src/gui/ascii_statue.cpp` | the "breathing" ASCII statue on the login screen |
 

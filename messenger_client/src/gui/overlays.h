@@ -6,6 +6,7 @@
 class Avatar;
 class IconButton;
 class Panel;
+class PillButton;
 class PillLineEdit;
 class QLabel;
 class QVBoxLayout;
@@ -49,6 +50,7 @@ public:
 
 signals:
     void chatRequested(const QString &username);
+    void groupRequested();  // the "New group" card was clicked
 
 private:
     void lookup();
@@ -66,6 +68,35 @@ private:
     Spinner *m_spinner = nullptr;
     QTimer m_debounce;
     QString m_found;
+    int m_request = 0;
+};
+
+// "New group": a name and the members' usernames. Every member is checked on the server
+// before the group is created; nothing is sent until the first message.
+class NewGroupOverlay : public Overlay
+{
+    Q_OBJECT
+public:
+    using Finder = NewChatOverlay::Finder;
+    NewGroupOverlay(const QString &ownName, Finder finder, QWidget *host);
+
+signals:
+    void groupCreated(const QString &name, const QStringList &members);
+
+private:
+    void submit();
+    void checkNext(int request);
+    void fail(const QString &text);
+
+    QString m_ownName;
+    Finder m_finder;
+    PillLineEdit *m_name = nullptr;
+    PillLineEdit *m_members = nullptr;
+    QLabel *m_status = nullptr;
+    Spinner *m_spinner = nullptr;
+    PillButton *m_create = nullptr;
+    QStringList m_toCheck;   // members still to look up
+    QStringList m_checked;   // members the server knows
     int m_request = 0;
 };
 

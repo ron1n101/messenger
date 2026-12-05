@@ -81,12 +81,20 @@ namespace {
 
 // ---- ChatRow ----------------------------------------------------------------------------
 
-ChatRow::ChatRow(const QString &peer, QWidget *parent) : QWidget(parent), m_peer(peer)
+ChatRow::ChatRow(const QString &key, const QString &title, bool group, QWidget *parent)
+    : QWidget(parent), m_key(key), m_title(title), m_group(group)
 {
     setFixedHeight(68);
     setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::TabFocus);
-    setAccessibleName(peer);
+    setAccessibleName(title);
+}
+
+void ChatRow::setTitle(const QString &title)
+{
+    m_title = title;
+    setAccessibleName(title);
+    update();
 }
 
 void ChatRow::setPreview(const QString &text, const QDateTime &time)
@@ -127,16 +135,25 @@ void ChatRow::paintEvent(QPaintEvent *)
         painter.drawRoundedRect(area.adjusted(2, 2, -2, -2), 20, 20);
     }
 
-    // 48px avatar.
-    QColor background, foreground;
-    Theme::avatarColors(m_peer, &background, &foreground);
+    // 48px avatar: initials for a person, a black circle with the "users" icon for a group.
     const QRectF avatar(12, 10, 48, 48);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(background);
-    painter.drawEllipse(avatar);
-    painter.setPen(foreground);
-    painter.setFont(Theme::sans(15, QFont::Medium));
-    painter.drawText(avatar, Qt::AlignCenter, Theme::initials(m_peer));
+    if (m_group)
+    {
+        painter.setBrush(Theme::ink);
+        painter.drawEllipse(avatar);
+        Theme::drawIcon(painter, QStringLiteral("users"), avatar.adjusted(13, 13, -13, -13), Qt::white, 1.7);
+    }
+    else
+    {
+        QColor background, foreground;
+        Theme::avatarColors(m_title, &background, &foreground);
+        painter.setBrush(background);
+        painter.drawEllipse(avatar);
+        painter.setPen(foreground);
+        painter.setFont(Theme::sans(15, QFont::Medium));
+        painter.drawText(avatar, Qt::AlignCenter, Theme::initials(m_title));
+    }
 
     // Time and counter on the right.
     const QString when = m_time.isValid() ? timeText(m_time) : QString();
@@ -170,7 +187,7 @@ void ChatRow::paintEvent(QPaintEvent *)
     painter.setPen(Theme::ink);
     painter.setFont(nameFont);
     painter.drawText(QRectF(textLeft, 12, textWidth, 20), Qt::AlignLeft | Qt::AlignVCenter,
-                     QFontMetrics(nameFont).elidedText(m_peer, Qt::ElideRight, static_cast<int>(textWidth)));
+                     QFontMetrics(nameFont).elidedText(m_title, Qt::ElideRight, static_cast<int>(textWidth)));
     painter.setPen(Theme::muted);
     painter.setFont(previewFont);
     painter.drawText(QRectF(textLeft, 35, textWidth, 20), Qt::AlignLeft | Qt::AlignVCenter,
@@ -181,7 +198,7 @@ void ChatRow::mouseReleaseEvent(QMouseEvent *event)
 {
     if (event->button() == Qt::LeftButton && rect().contains(event->position().toPoint()))
     {
-        emit clicked(m_peer);
+        emit clicked(m_key);
     }
 }
 
@@ -189,7 +206,7 @@ void ChatRow::keyPressEvent(QKeyEvent *event)
 {
     if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space)
     {
-        emit clicked(m_peer);
+        emit clicked(m_key);
         return;
     }
     QWidget::keyPressEvent(event);
@@ -237,6 +254,7 @@ MessageBubble::MessageBubble(bool mine, const QString &text, const QDateTime &ti
     outer->setContentsMargins(0, 0, 0, 0);
     auto *column = new QVBoxLayout();
     column->setSpacing(5);
+    m_column = column;
 
     m_body = new BubbleBody(mine, this);
     auto *bodyLayout = new QVBoxLayout(m_body);
@@ -294,6 +312,13 @@ MessageBubble::MessageBubble(bool mine, const QString &text, const QDateTime &ti
     }
 }
 
+void MessageBubble::setSender(const QString &name)
+{
+    auto *sender = label(name, Theme::sans(12, QFont::Medium), Theme::muted, this);
+    sender->setContentsMargins(6, 0, 6, 0);
+    m_column->insertWidget(0, sender, 0, m_mine ? Qt::AlignRight : Qt::AlignLeft);
+}
+
 void MessageBubble::setState(ChatEngine::Outgoing state, const QString &detail)
 {
     if (!m_mine)
@@ -336,11 +361,29 @@ NoticePill::NoticePill(Kind kind, const QString &text, QWidget *parent) : QWidge
         m_spinner = new Spinner(12, Theme::softLine, Theme::ink, this);
         m_spinner->move(16, (34 - 12) / 2);
     }
-    setFixedSize(sizeHint());
-    if (kind == Kind::Warning)
+    // As wide as the text needs, but it may shrink with the window: then a warning wraps
+    // onto more lines (its reason matters), the other kinds are elided.
+    setMaximumWidth(sizeHint().width());
+    setMinimumWidth(qMin(sizeHint().width(), 160));
+    QSizePolicy policy(QSizePolicy::Preferred, kind == Kind::Warning ? QSizePolicy::Preferred : QSizePolicy::Fixed);
+    policy.setHeightForWidth(kind == Kind::Warning);
+    setSizePolicy(policy);
+    if (kind != Kind::Warning)
     {
-        setToolTip(text);
+        setFixedHeight(sizeHint().height());
     }
+    setToolTip(text);
+}
+
+int NoticePill::heightForWidth(int width) const
+{
+    if (m_kind != Kind::Warning)
+    {
+        return sizeHint().height();
+    }
+    const int textWidth = qMax(40, width - (16 + 14 + 10) - 16);
+    const QRect box = QFontMetrics(Theme::sans(12)).boundingRect(QRect(0, 0, textWidth, 10000), Qt::TextWordWrap, m_text);
+    return qMax(34, box.height() + 16);
 }
 
 QSize NoticePill::sizeHint() const
@@ -388,12 +431,13 @@ void NoticePill::paintEvent(QPaintEvent *)
         font = Theme::sans(12);
         break;
     }
-    painter.drawRoundedRect(area, area.height() / 2, area.height() / 2);
+    const qreal radius = qMin<qreal>(area.height() / 2, 17);
+    painter.drawRoundedRect(area, radius, radius);
     if (m_kind == Kind::Warning)
     {
         painter.setPen(Qt::NoPen);
         painter.setBrush(Theme::error);
-        const QRectF mark(16, height() / 2.0 - 7, 14, 14);
+        const QRectF mark(16, qMin(height() / 2.0, 17.0) - 7, 14, 14);
         painter.drawEllipse(mark);
         painter.setPen(Qt::white);
         painter.setFont(Theme::sans(10, QFont::DemiBold));
@@ -401,6 +445,12 @@ void NoticePill::paintEvent(QPaintEvent *)
     }
     painter.setFont(font);
     painter.setPen(m_kind == Kind::Warning ? Theme::errorText : (m_kind == Kind::Info ? Theme::ink : Theme::muted));
+    if (m_kind == Kind::Warning)
+    {
+        painter.drawText(QRectF(textLeft, 8, width() - textLeft - 16, height() - 16),
+                         Qt::AlignVCenter | Qt::AlignLeft | Qt::TextWordWrap, m_text);
+        return;
+    }
     const QRectF textArea(textLeft, 0, width() - textLeft - 16, height());
     painter.drawText(textArea, Qt::AlignVCenter | Qt::AlignLeft,
                      QFontMetrics(font).elidedText(m_text, Qt::ElideRight, static_cast<int>(textArea.width())));
