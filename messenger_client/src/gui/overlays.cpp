@@ -1,4 +1,5 @@
 #include "gui/overlays.h"
+#include "app/envelope.h"
 #include "app/i18n.h"
 #include "gui/theme.h"
 #include "gui/widgets.h"
@@ -311,20 +312,32 @@ void NewChatOverlay::showResult(const QString &name, bool found, const QString &
 
 // ---- NewGroupOverlay --------------------------------------------------------------------
 
-NewGroupOverlay::NewGroupOverlay(const QString &ownName, Finder finder, QWidget *host)
-    : Overlay(I18n::t("Нова група", "New group"), 540, host), m_ownName(ownName), m_finder(std::move(finder))
+NewGroupOverlay::NewGroupOverlay(const QString &ownName, Finder finder, QWidget *host, const GroupInfo *existing)
+    : Overlay(existing ? I18n::t("Додати учасників", "Add members") : I18n::t("Нова група", "New group"), 540, host),
+      m_ownName(ownName), m_finder(std::move(finder))
 {
     QWidget *card = body()->parentWidget();
-    body()->addWidget(label(I18n::t("Сервер не знає про групу: кожне повідомлення шифрується окремо для кожного "
-                                    "учасника його власною сесією, а склад групи передається всередині шифротексту.",
-                                    "The server doesn't know about the group: every message is encrypted separately "
-                                    "for each member with their own session, and the member list travels inside "
-                                    "the ciphertext."),
-                            Theme::sans(14), Theme::muted, card, true));
+    const QString about =
+        existing ? I18n::t("Нові учасники отримають склад групи й лише ті повідомлення, що надіслані після "
+                           "додавання: попередні зашифровані сесіями, до яких у них немає ключів.",
+                           "New members get the member list and only the messages sent after they were added: "
+                           "the earlier ones are encrypted with sessions they have no keys for.")
+                 : I18n::t("Сервер не знає про групу: кожне повідомлення шифрується окремо для кожного "
+                           "учасника його власною сесією, а склад групи передається всередині шифротексту.",
+                           "The server doesn't know about the group: every message is encrypted separately "
+                           "for each member with their own session, and the member list travels inside "
+                           "the ciphertext.");
+    body()->addWidget(label(about, Theme::sans(14), Theme::muted, card, true));
 
     m_name = new PillLineEdit(I18n::t("назва групи", "group name"), false, card);
     m_name->setMaxLength(64);
     body()->addWidget(m_name);
+    if (existing)
+    {
+        m_existing = existing->members;
+        m_name->setText(existing->name);
+        m_name->hide();
+    }
 
     m_members = new PillLineEdit(I18n::t("учасники через кому: bob, carol", "members, comma separated: bob, carol"),
                                  true, card);
@@ -342,7 +355,7 @@ NewGroupOverlay::NewGroupOverlay(const QString &ownName, Finder finder, QWidget 
     statusRow->addWidget(m_status, 1);
     body()->addLayout(statusRow);
 
-    m_create = new PillButton(I18n::t("Створити групу", "Create group"), card);
+    m_create = new PillButton(existing ? I18n::t("Додати", "Add") : I18n::t("Створити групу", "Create group"), card);
     m_create->setFixedHeight(48);
     body()->addWidget(m_create);
 
@@ -359,7 +372,7 @@ NewGroupOverlay::NewGroupOverlay(const QString &ownName, Finder finder, QWidget 
             m_status->hide();
         });
     }
-    QTimer::singleShot(0, m_name, qOverload<>(&QWidget::setFocus));
+    QTimer::singleShot(0, existing ? m_members : m_name, qOverload<>(&QWidget::setFocus));
 }
 
 void NewGroupOverlay::fail(const QString &text)
@@ -394,7 +407,7 @@ void NewGroupOverlay::submit()
                      .arg(part));
             return;
         }
-        if (part != m_ownName && !members.contains(part))
+        if (part != m_ownName && !members.contains(part) && !m_existing.contains(part))
         {
             members.append(part);
         }
@@ -402,7 +415,9 @@ void NewGroupOverlay::submit()
     if (members.isEmpty())
     {
         m_members->setError(true);
-        fail(I18n::t("Додайте хоча б одного учасника, крім себе.", "Add at least one member besides yourself."));
+        fail(m_existing.isEmpty() ? I18n::t("Додайте хоча б одного учасника, крім себе.",
+                                            "Add at least one member besides yourself.")
+                                  : I18n::t("Усі вони вже в групі.", "They are all in the group already."));
         return;
     }
 

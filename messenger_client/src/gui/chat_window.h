@@ -51,6 +51,7 @@ private:
         ChatEngine::Outgoing state = ChatEngine::Outgoing::Pending;
         QString detail;
         QString sender;      // in a group: who wrote an incoming message
+        bool event = false;  // a line about the chat itself ("bob adds dave"), not a message
     };
     struct Conversation
     {
@@ -83,12 +84,14 @@ private:
     void updateOffline();
     void showNewChat();
     void showNewGroup();
+    void showAddMembers();
     void showAbout();
     void appendLog(const QDateTime &time, const QString &tag, const QString &text);
 
     void onReceived(const QString &from, const QString &text);
     void onGroupReceived(const QString &groupId, const QString &from, const QString &text);
     void onGroupChanged(const QString &groupId);
+    void onGroupMembersAdded(const QString &groupId, const QString &by, const QStringList &added);
     void addIncoming(const QString &key, const Message &message);
     void onRejected(const QString &from, const QString &reason);
     void onOutgoing(const QString &localId, ChatEngine::Outgoing state, const QString &detail);

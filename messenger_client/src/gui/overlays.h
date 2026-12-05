@@ -7,6 +7,7 @@ class Avatar;
 class IconButton;
 class Panel;
 class PillButton;
+struct GroupInfo;
 class PillLineEdit;
 class QLabel;
 class QVBoxLayout;
@@ -73,12 +74,13 @@ private:
 
 // "New group": a name and the members' usernames. Every member is checked on the server
 // before the group is created; nothing is sent until the first message.
+// With `existing` it's "Add members" to that group instead: no name, only people not in it yet.
 class NewGroupOverlay : public Overlay
 {
     Q_OBJECT
 public:
     using Finder = NewChatOverlay::Finder;
-    NewGroupOverlay(const QString &ownName, Finder finder, QWidget *host);
+    NewGroupOverlay(const QString &ownName, Finder finder, QWidget *host, const GroupInfo *existing = nullptr);
 
 signals:
     void groupCreated(const QString &name, const QStringList &members);
@@ -90,6 +92,7 @@ private:
 
     QString m_ownName;
     Finder m_finder;
+    QStringList m_existing;  // members already in the group ("Add members"), else empty
     PillLineEdit *m_name = nullptr;
     PillLineEdit *m_members = nullptr;
     QLabel *m_status = nullptr;

@@ -190,6 +190,7 @@ ChatWindow::ChatWindow(ChatEngine *engine, QWidget *parent) : QWidget(parent), m
     connect(e, &ChatEngine::messageReceived, this, &ChatWindow::onReceived);
     connect(e, &ChatEngine::groupMessageReceived, this, &ChatWindow::onGroupReceived);
     connect(e, &ChatEngine::groupChanged, this, &ChatWindow::onGroupChanged);
+    connect(e, &ChatEngine::groupMembersAdded, this, &ChatWindow::onGroupMembersAdded);
     connect(e, &ChatEngine::messageRejected, this, &ChatWindow::onRejected);
     connect(e, &ChatEngine::outgoingChanged, this, &ChatWindow::onOutgoing);
     connect(e, &ChatEngine::sessionSetup, this, &ChatWindow::onSessionSetup);
@@ -519,7 +520,15 @@ QWidget *ChatWindow::buildAside()
     auto *membersLayout = new QVBoxLayout(m_membersCard);
     membersLayout->setContentsMargins(16, 12, 16, 14);
     membersLayout->setSpacing(8);
-    membersLayout->addWidget(label(I18n::t("УЧАСНИКИ", "MEMBERS"), Theme::mono(11), Theme::muted, m_membersCard));
+    auto *membersHeader = new QHBoxLayout();
+    membersHeader->addWidget(label(I18n::t("УЧАСНИКИ", "MEMBERS"), Theme::mono(11), Theme::muted, m_membersCard));
+    membersHeader->addStretch();
+    auto *addMembers = new LinkLabel(I18n::t("+ Додати", "+ Add"), Theme::sans(13, QFont::Medium), Theme::ink,
+                                     m_membersCard);
+    addMembers->setToolTip(I18n::t("Додати людей до групи", "Add people to the group"));
+    connect(addMembers, &LinkLabel::clicked, this, &ChatWindow::showAddMembers);
+    membersHeader->addWidget(addMembers);
+    membersLayout->addLayout(membersHeader);
     m_membersList = label(QString(), Theme::sans(13), Theme::ink, m_membersCard, true);
     m_membersList->setTextFormat(Qt::RichText);
     membersLayout->addWidget(m_membersList);
@@ -677,7 +686,7 @@ void ChatWindow::refreshList()
         for (auto it = item->messages.crbegin(); it != item->messages.crend(); ++it)
         {
             preview = it->notice ? I18n::t("Повідомлення відхилено", "Message rejected") : it->text;
-            if (!it->notice && !item->groupId.isEmpty())
+            if (!it->notice && !it->event && !item->groupId.isEmpty())
             {
                 // In a group, say who wrote it.
                 preview = (it->mine ? I18n::t("Ви", "You") : it->sender) + QStringLiteral(": ") + preview;
@@ -777,9 +786,10 @@ void ChatWindow::appendToView(const Message &message)
 {
     QWidget *widget = nullptr;
     Qt::Alignment align;
-    if (message.notice)
+    if (message.notice || message.event)
     {
-        widget = new NoticePill(NoticePill::Kind::Warning, message.text, m_messagesHost);
+        widget = new NoticePill(message.notice ? NoticePill::Kind::Warning : NoticePill::Kind::Info, message.text,
+                                m_messagesHost);
         align = Qt::AlignHCenter;
     }
     else
@@ -954,6 +964,27 @@ void ChatWindow::showNewChat()
     overlay->open();
 }
 
+void ChatWindow::showAddMembers()
+{
+    const std::optional<GroupInfo> group = currentGroup();
+    if (!group)
+    {
+        return;
+    }
+    ChatEngine *engine = m_engine.get();
+    auto *overlay = new NewGroupOverlay(
+        m_engine->username(),
+        [engine](const QString &name, std::function<void(bool, const QString &)> done) {
+            engine->findUser(name, std::move(done));
+        },
+        this, &*group);
+    const QString groupId = group->id;
+    connect(overlay, &NewGroupOverlay::groupCreated, this, [this, groupId](const QString &, const QStringList &members) {
+        m_engine->addGroupMembers(groupId, members);
+    });
+    overlay->open();
+}
+
 void ChatWindow::showNewGroup()
 {
     ChatEngine *engine = m_engine.get();
@@ -1027,6 +1058,28 @@ void ChatWindow::onGroupChanged(const QString &groupId)
         updateAside();
     }
     refreshList();
+}
+
+void ChatWindow::onGroupMembersAdded(const QString &groupId, const QString &by, const QStringList &added)
+{
+    const QString me = m_engine->username();
+    Message message;
+    message.event = true;
+    message.time = QDateTime::currentDateTime();
+    message.state = ChatEngine::Outgoing::Delivered;
+    if (by == me)
+    {
+        message.text = I18n::t("Ви додали: %1", "You added: %1").arg(added.join(QStringLiteral(", ")));
+    }
+    else if (added == QStringList {me})
+    {
+        message.text = I18n::t("%1 додає вас до групи", "%1 added you to the group").arg(by);
+    }
+    else
+    {
+        message.text = I18n::t("%1 додає: %2", "%1 added: %2").arg(by, added.join(QStringLiteral(", ")));
+    }
+    addIncoming(groupKey(groupId), message);
 }
 
 void ChatWindow::addIncoming(const QString &key, const Message &message)

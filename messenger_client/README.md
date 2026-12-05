@@ -19,7 +19,7 @@ Without Qt only the crypto core and its tests are built (`messenger_cli` and `me
 cd messenger_client
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build          # 134 tests: crypto_tests (127) + net_tests (7)
+ctest --test-dir build          # 157 tests: crypto_tests (127) + net_tests (30)
 ```
 
 Just the Alice/Bob conversation tests, step by step:
@@ -59,7 +59,8 @@ Two clients on one machine are just two `messenger_gui` processes with different
 What works: sign up (field checks, "name taken", "no connection", key generation), new chat by
 username, X3DH on the first message, messages with "sent" / "delivered" ticks, reconnecting with
 a countdown, "Not sent · Retry", chat search, the technical log (right column) and "About".
-Groups: "+" -> "New group" (a name and the members, each one checked on the server); every
+Groups: "+" -> "New group" (a name and the members, each one checked on the server), and later
+"+ Add" in the right column to add people (any member may; nobody can be removed); every
 message goes to each member as a separate copy encrypted with their own session, the ticks are
 for all members together, the right column lists the members and the pairwise sessions, and a
 forged member list shows up as a rejected message. The "Groups" chip filters the chat list.
