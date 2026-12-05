@@ -1,4 +1,5 @@
 #include "cli/command_runner.h"
+#include <stdexcept>
 #include "app/i18n.h"
 #include <QCoreApplication>
 #include <QDateTime>
@@ -30,6 +31,8 @@ void CommandRunner::printHelp(bool labMode)
                                               "повідомлення йому; /wait <мс>; /quit",
                                               "/chat <name> - pick who to talk to; any line without '/' is "
                                               "sent to them; /wait <ms>; /quit"));
+    printLine(QStringLiteral("help"), I18n::t("групи: /newgroup <назва> <учасник> ... | /group <назва>",
+                                              "groups: /newgroup <name> <member> ... | /group <name>"));
     if (labMode)
     {
         printLine(QStringLiteral("help"), I18n::t("лабораторні: /replay | /tamper <текст> | /reorder <т1> | <т2> | <т3>",
@@ -89,6 +92,11 @@ void CommandRunner::execute(const QString &rawLine)
     }
     if (!line.startsWith('/'))
     {
+        if (!m_groupId.isEmpty())
+        {
+            m_engine.sendGroupText(m_groupId, line, [this](bool ok) { finished(ok); });
+            return;
+        }
         if (m_peer.isEmpty())
         {
             printLine(QStringLiteral("error"), I18n::t("спершу оберіть співрозмовника: /chat <ім'я>",
@@ -125,8 +133,67 @@ void CommandRunner::execute(const QString &rawLine)
             return;
         }
         m_peer = argument;
+        m_groupId.clear();
         printLine(QStringLiteral("chat"), I18n::t("співрозмовник: %1", "talking to: %1").arg(m_peer));
         finished(true);
+        return;
+    }
+    if (command == QLatin1String("/newgroup"))
+    {
+        // /newgroup <name> <member> [<member> ...]   (the name is one word)
+        QStringList words = argument.split(' ', Qt::SkipEmptyParts);
+        if (words.size() < 2)
+        {
+            printLine(QStringLiteral("error"), I18n::t("/newgroup <назва> <учасник> [<учасник> ...]",
+                                                       "/newgroup <name> <member> [<member> ...]"));
+            finished(false);
+            return;
+        }
+        const QString name = words.takeFirst();
+        try
+        {
+            m_groupId = m_engine.createGroup(name, words).id;
+        }
+        catch (const std::invalid_argument &)
+        {
+            printLine(QStringLiteral("error"), I18n::t("у групі має бути хтось, крім вас", "a group needs someone besides you"));
+            finished(false);
+            return;
+        }
+        printLine(QStringLiteral("chat"), I18n::t("група: %1", "group: %1").arg(name));
+        finished(true);
+        return;
+    }
+    if (command == QLatin1String("/group"))
+    {
+        // /group <name> - write into a group we already know (created by us or by someone else)
+        for (const GroupInfo &group : m_engine.groups())
+        {
+            if (group.name == argument)
+            {
+                m_groupId = group.id;
+                printLine(QStringLiteral("chat"), I18n::t("група: %1", "group: %1").arg(group.name));
+                finished(true);
+                return;
+            }
+        }
+        printLine(QStringLiteral("error"), I18n::t("невідома група: %1", "unknown group: %1").arg(argument));
+        finished(false);
+        return;
+    }
+    if (command == QLatin1String("/forgegroup") && m_labMode)
+    {
+        // /forgegroup <id> <name> <member,member,...> | <text>   (lab: sent to the current /chat peer)
+        const QStringList parts = argument.split('|');
+        const QStringList words = parts.value(0).split(' ', Qt::SkipEmptyParts);
+        if (parts.size() != 2 || words.size() != 3 || m_peer.isEmpty())
+        {
+            printLine(QStringLiteral("error"), QStringLiteral("/forgegroup <id> <name> <a,b,c> | <text>  (after /chat)"));
+            finished(false);
+            return;
+        }
+        const GroupInfo forged {words[0], words[1], words[2].split(',', Qt::SkipEmptyParts)};
+        m_engine.labSendForgedGroup(m_peer, forged, parts[1].trimmed(), [this](bool ok) { finished(ok); });
         return;
     }
     if (command == QLatin1String("/wait"))
