@@ -32,7 +32,8 @@ if (TARGET messenger_net)
     add_executable(net_tests
         ${CMAKE_SOURCE_DIR}/third_party/catch_amalgamated.cpp
         test_json_codec.cpp
-        test_envelope.cpp)
+        test_envelope.cpp
+        test_group_store.cpp)
     target_include_directories(net_tests PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
     target_link_libraries(net_tests PRIVATE messenger_net)
     catch_discover_tests(net_tests)
