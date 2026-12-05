@@ -77,7 +77,40 @@ Overlay::Overlay(const QString &title, int cardWidth, QWidget *host) : QWidget(h
     m_body = new QVBoxLayout();
     m_body->setSpacing(16);
     layout->addLayout(m_body);
+
+    m_cardOpacity = new QGraphicsOpacityEffect(m_card);
+    m_cardOpacity->setOpacity(0);
+    m_card->setGraphicsEffect(m_cardOpacity);
+    m_animation.setEasingCurve(QEasingCurve::OutCubic);
+    connect(&m_animation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        m_progress = value.toReal();
+        m_cardOpacity->setOpacity(m_progress);
+        placeCard();
+        update();
+    });
+    connect(&m_animation, &QVariantAnimation::finished, this, [this]() {
+        if (m_closing)
+        {
+            hide();
+            emit closed();
+            deleteLater();
+        }
+        else
+        {
+            m_card->setGraphicsEffect(nullptr);  // no effect while it's just standing there (crisper text)
+            m_cardOpacity = nullptr;
+        }
+    });
     hide();
+}
+
+void Overlay::animateTo(qreal target)
+{
+    m_animation.stop();
+    m_animation.setStartValue(m_progress);
+    m_animation.setEndValue(target);
+    m_animation.setDuration(target > m_progress ? 220 : 160);
+    m_animation.start();
 }
 
 void Overlay::open()
@@ -87,20 +120,33 @@ void Overlay::open()
     show();
     placeCard();
     setFocus();
+    animateTo(1);
 }
 
 void Overlay::closeOverlay()
 {
-    hide();
-    emit closed();
-    deleteLater();
+    if (m_closing)
+    {
+        return;
+    }
+    m_closing = true;
+    if (!m_cardOpacity)
+    {
+        m_cardOpacity = new QGraphicsOpacityEffect(m_card);
+        m_cardOpacity->setOpacity(m_progress);
+        m_card->setGraphicsEffect(m_cardOpacity);
+    }
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    animateTo(0);
 }
 
 void Overlay::placeCard()
 {
-    m_card->setFixedWidth(m_cardWidth);
+    // As wide as designed, but never wider than the window allows (small windows).
+    m_card->setFixedWidth(qMin(m_cardWidth, width() - 24));
     m_card->adjustSize();
-    m_card->move((width() - m_card->width()) / 2, (height() - m_card->height()) / 2);
+    const int rise = static_cast<int>((1 - m_progress) * 24);
+    m_card->move((width() - m_card->width()) / 2, qMax(12, (height() - m_card->height()) / 2) + rise);
 }
 
 bool Overlay::eventFilter(QObject *watched, QEvent *event)
@@ -122,13 +168,13 @@ void Overlay::paintEvent(QPaintEvent *)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
-    // Dim rgba(11,11,11,.38) and a card shadow of 0 40px 100px rgba(0,0,0,.28).
-    painter.fillRect(rect(), QColor(11, 11, 11, 97));
+    // Dim rgba(11,11,11,.38) and a card shadow of 0 40px 100px rgba(0,0,0,.28), both fading with m_progress.
+    painter.fillRect(rect(), QColor(11, 11, 11, static_cast<int>(97 * m_progress)));
     const QRectF card = QRectF(m_card->geometry()).translated(0, 40);
     for (int i = 0; i < 14; ++i)
     {
         const qreal grow = 100.0 * (14 - i) / 14;
-        painter.setBrush(QColor(0, 0, 0, 5));
+        painter.setBrush(QColor(0, 0, 0, static_cast<int>(5 * m_progress)));
         painter.drawRoundedRect(card.adjusted(-grow / 2, -grow / 2, grow / 2, grow / 2), 32 + grow / 2, 32 + grow / 2);
     }
 }

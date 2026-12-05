@@ -4,7 +4,33 @@
 #include <QPainterPath>
 #include <QString>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QWidget>
+
+// Smooth hover / press for painted widgets: watches the widget's mouse events and eases two
+// values from 0 to 1 and back (hover ~160 ms, press ~90 ms), repainting the widget on every step.
+// The widget mixes its colors with hover() / press() in paintEvent.
+class HoverFader : public QObject
+{
+public:
+    explicit HoverFader(QWidget *widget);
+    qreal hover() const { return m_hover; }
+    qreal press() const { return m_press; }
+    // Mix `from` -> `to` by t (0..1).
+    static QColor mix(const QColor &from, const QColor &to, qreal t);
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    void animate(QVariantAnimation &animation, qreal &value, qreal target, int ms);
+
+    QWidget *m_widget;
+    qreal m_hover = 0;
+    qreal m_press = 0;
+    QVariantAnimation m_hoverAnimation;
+    QVariantAnimation m_pressAnimation;
+};
 
 // Shared look of the windows (from the "Final design (MVP)" mockup): colors, fonts, icons, small widgets.
 namespace Theme
@@ -97,6 +123,7 @@ private:
     QString m_icon;
     bool m_dark;
     bool m_inert = false;
+    HoverFader *m_fader = nullptr;
 };
 
 // Spinning loading indicator.

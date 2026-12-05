@@ -1,5 +1,7 @@
 #pragma once
+#include <QGraphicsOpacityEffect>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QWidget>
 #include <functional>
 
@@ -35,10 +37,16 @@ protected:
 
 private:
     void placeCard();
+    void animateTo(qreal target);
 
     Panel *m_card = nullptr;
     QVBoxLayout *m_body = nullptr;
     int m_cardWidth;
+    // Opening and closing are animated: the dim fades, the card fades in and rises a little.
+    qreal m_progress = 0;
+    bool m_closing = false;
+    QVariantAnimation m_animation;
+    QGraphicsOpacityEffect *m_cardOpacity = nullptr;
 };
 
 // "New chat": exact username -> check on the server -> "Message".

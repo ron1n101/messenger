@@ -88,6 +88,27 @@ ChatRow::ChatRow(const QString &key, const QString &title, bool group, QWidget *
     setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::TabFocus);
     setAccessibleName(title);
+    setToolTip(title);
+    m_fader = new HoverFader(this);
+    m_selectAnimation.setDuration(220);
+    m_selectAnimation.setEasingCurve(QEasingCurve::OutCubic);
+    connect(&m_selectAnimation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        m_select = value.toReal();
+        update();
+    });
+}
+
+void ChatRow::setSelected(bool selected)
+{
+    if (selected == m_selected)
+    {
+        return;
+    }
+    m_selected = selected;
+    m_selectAnimation.stop();
+    m_selectAnimation.setStartValue(m_select);
+    m_selectAnimation.setEndValue(selected ? 1.0 : 0.0);
+    m_selectAnimation.start();
 }
 
 void ChatRow::setTitle(const QString &title)
@@ -109,23 +130,22 @@ void ChatRow::paintEvent(QPaintEvent *)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     const QRectF area = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    if (m_selected)
+    // Hover: a faint white card; selected: a white card with a soft shadow (0 6px 20px rgba(0,0,0,.06)).
+    // Both fade (HoverFader, m_selectAnimation).
+    const qreal hover = m_fader->hover() * (1 - m_select);
+    painter.setPen(Qt::NoPen);
+    if (m_select > 0)
     {
-        // Selected chat: white background with a soft shadow (0 6px 20px rgba(0,0,0,.06)).
-        painter.setPen(Qt::NoPen);
         for (int i = 0; i < 6; ++i)
         {
-            painter.setBrush(QColor(0, 0, 0, 3));
+            painter.setBrush(QColor(0, 0, 0, static_cast<int>(3 * m_select)));
             painter.drawRoundedRect(area.adjusted(-i, -i + 4, i, i + 4), 22 + i, 22 + i);
         }
-        painter.setBrush(QColor(255, 255, 255, 242));
-        painter.setPen(QPen(Qt::white, 1));
-        painter.drawRoundedRect(area, 22, 22);
     }
-    else if (m_hover)
+    if (m_select > 0 || hover > 0)
     {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(255, 255, 255, 110));
+        painter.setBrush(QColor(255, 255, 255, static_cast<int>(242 * m_select + 110 * hover)));
+        painter.setPen(m_select > 0 ? QPen(QColor(255, 255, 255, static_cast<int>(255 * m_select)), 1) : Qt::NoPen);
         painter.drawRoundedRect(area, 22, 22);
     }
     if (hasFocus())
@@ -136,7 +156,7 @@ void ChatRow::paintEvent(QPaintEvent *)
     }
 
     // 48px avatar: initials for a person, a black circle with the "users" icon for a group.
-    const QRectF avatar(12, 10, 48, 48);
+    const QRectF avatar(qMin<qreal>(12, (width() - 48) / 2.0), 10, 48, 48);
     painter.setPen(Qt::NoPen);
     if (m_group)
     {
@@ -154,6 +174,28 @@ void ChatRow::paintEvent(QPaintEvent *)
         painter.setFont(Theme::sans(15, QFont::Medium));
         painter.drawText(avatar, Qt::AlignCenter, Theme::initials(m_title));
     }
+
+    // A narrow list (collapsed to avatars, like in Telegram): the counter sits on the avatar,
+    // the text fades out while the list gets narrower.
+    const qreal textOpacity = qBound<qreal>(0, (width() - 130) / 80.0, 1);
+    if (textOpacity <= 0)
+    {
+        if (m_unread > 0)
+        {
+            const QString count = m_unread > 99 ? QStringLiteral("99+") : QString::number(m_unread);
+            const QFont badgeFont = Theme::sans(10, QFont::Medium);
+            const qreal badgeWidth = qMax<qreal>(20, QFontMetrics(badgeFont).horizontalAdvance(count) + 10);
+            const QRectF badge(avatar.right() - badgeWidth + 6, avatar.top() - 3, badgeWidth, 20);
+            painter.setPen(QPen(QColor(0xf2, 0xf2, 0xf3), 2));
+            painter.setBrush(Theme::ink);
+            painter.drawRoundedRect(badge, 10, 10);
+            painter.setPen(Qt::white);
+            painter.setFont(badgeFont);
+            painter.drawText(badge, Qt::AlignCenter, count);
+        }
+        return;
+    }
+    painter.setOpacity(textOpacity);
 
     // Time and counter on the right.
     const QString when = m_time.isValid() ? timeText(m_time) : QString();
@@ -217,12 +259,45 @@ void ChatRow::keyPressEvent(QKeyEvent *event)
 StatusTicks::StatusTicks(QWidget *parent) : QWidget(parent)
 {
     setFixedSize(16, 10);
+    m_animation.setDuration(260);
+    m_animation.setEasingCurve(QEasingCurve::OutCubic);
+    m_animation.setStartValue(0.0);
+    m_animation.setEndValue(1.0);
+    connect(&m_animation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        m_progress = value.toReal();
+        update();
+    });
+}
+
+void StatusTicks::setState(ChatEngine::Outgoing state)
+{
+    if (state == m_state)
+    {
+        return;
+    }
+    m_previous = m_state;
+    m_state = state;
+    m_progress = 0;
+    m_animation.stop();
+    m_animation.start();
 }
 
 void StatusTicks::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
-    switch (m_state)
+    painter.setRenderHint(QPainter::Antialiasing);
+    if (m_progress < 1)
+    {
+        painter.setOpacity(1 - m_progress);
+        paintState(painter, m_previous);
+    }
+    painter.setOpacity(m_progress);
+    paintState(painter, m_state);
+}
+
+void StatusTicks::paintState(QPainter &painter, ChatEngine::Outgoing state)
+{
+    switch (state)
     {
     case ChatEngine::Outgoing::Pending:
     {

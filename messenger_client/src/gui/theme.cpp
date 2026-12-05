@@ -285,6 +285,7 @@ namespace {
             {"key", {circle(8, 12, 4) + "M12 12h9M18 12v3M15 12v2"}},
             {"journal", {roundRect(5, 3.5, 14, 17, 2.5) + "M8.5 8h7M8.5 12h7M8.5 16h4"}},
             {"back", {"M15 5l-7 7 7 7"}},
+            {"info", {circle(12, 12, 8.5) + "M12 11v5.5M12 7.6v.4"}},
             {"logo", {"M22 110V54a38 38 0 0 1 76 0v56zM42 110h36V54a18 18 0 0 0-36 0z" + circle(60, 86, 7),
                       120, 120, true}},
         };
@@ -434,6 +435,7 @@ void IconWidget::paintEvent(QPaintEvent *)
 IconButton::IconButton(const QString &icon, int size, bool dark, QWidget *parent)
     : QWidget(parent), m_icon(icon), m_dark(dark)
 {
+    m_fader = new HoverFader(this);
     setFixedSize(size, size);
     setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::TabFocus);
@@ -447,9 +449,14 @@ void IconButton::paintEvent(QPaintEvent *)
     {
         painter.setOpacity(0.45);
     }
-    const QRectF area = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-    painter.setPen(m_dark ? Qt::NoPen : QPen(QColor(0xe0, 0xe0, 0xe3), 1));
-    painter.setBrush(m_dark ? Theme::ink : QColor(Qt::white));
+    // hover: the light button gets a dark rim, the dark one lightens a bit; press shrinks it a little
+    const qreal hover = m_inert ? 0 : m_fader->hover();
+    const qreal inset = 0.5 + (m_inert ? 0 : m_fader->press()) * width() * 0.04;
+    const QRectF area = QRectF(rect()).adjusted(inset, inset, -inset, -inset);
+    painter.setPen(m_dark ? Qt::NoPen
+                          : QPen(HoverFader::mix(QColor(0xe0, 0xe0, 0xe3), Theme::ink, hover), 1));
+    painter.setBrush(m_dark ? HoverFader::mix(Theme::ink, QColor(0x3a, 0x3a, 0x3e), hover)
+                            : HoverFader::mix(QColor(Qt::white), QColor(0xf4, 0xf4, 0xf5), hover));
     painter.drawEllipse(area);
     if (hasFocus())
     {
@@ -479,6 +486,66 @@ void IconButton::keyPressEvent(QKeyEvent *event)
         return;
     }
     QWidget::keyPressEvent(event);
+}
+
+// ---- HoverFader -------------------------------------------------------------------------
+
+HoverFader::HoverFader(QWidget *widget) : QObject(widget), m_widget(widget)
+{
+    widget->setAttribute(Qt::WA_Hover);
+    widget->installEventFilter(this);
+    for (QVariantAnimation *animation : {&m_hoverAnimation, &m_pressAnimation})
+    {
+        animation->setEasingCurve(QEasingCurve::OutCubic);
+    }
+    connect(&m_hoverAnimation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        m_hover = value.toReal();
+        m_widget->update();
+    });
+    connect(&m_pressAnimation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        m_press = value.toReal();
+        m_widget->update();
+    });
+}
+
+QColor HoverFader::mix(const QColor &from, const QColor &to, qreal t)
+{
+    t = qBound<qreal>(0, t, 1);
+    return QColor::fromRgbF(from.redF() + (to.redF() - from.redF()) * t, from.greenF() + (to.greenF() - from.greenF()) * t,
+                            from.blueF() + (to.blueF() - from.blueF()) * t,
+                            from.alphaF() + (to.alphaF() - from.alphaF()) * t);
+}
+
+void HoverFader::animate(QVariantAnimation &animation, qreal &value, qreal target, int ms)
+{
+    animation.stop();
+    animation.setStartValue(value);
+    animation.setEndValue(target);
+    animation.setDuration(static_cast<int>(ms * qAbs(target - value)) + 1);
+    animation.start();
+}
+
+bool HoverFader::eventFilter(QObject *, QEvent *event)
+{
+    switch (event->type())
+    {
+    case QEvent::HoverEnter:
+        animate(m_hoverAnimation, m_hover, 1, 160);
+        break;
+    case QEvent::HoverLeave:
+        animate(m_hoverAnimation, m_hover, 0, 220);
+        animate(m_pressAnimation, m_press, 0, 120);
+        break;
+    case QEvent::MouseButtonPress:
+        animate(m_pressAnimation, m_press, 1, 90);
+        break;
+    case QEvent::MouseButtonRelease:
+        animate(m_pressAnimation, m_press, 0, 160);
+        break;
+    default:
+        break;
+    }
+    return false;
 }
 
 // ---- Spinner ----------------------------------------------------------------------------

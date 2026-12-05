@@ -162,6 +162,7 @@ PillButton::PillButton(const QString &text, QWidget *parent) : QWidget(parent), 
     setFixedHeight(52);
     setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::StrongFocus);
+    m_fader = new HoverFader(this);
     m_spin.setInterval(16);
     connect(&m_spin, &QTimer::timeout, this, [this]() {
         m_angle = (m_angle + 8) % 360;
@@ -194,8 +195,11 @@ void PillButton::paintEvent(QPaintEvent *)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(m_available ? Theme::ink : QColor(0x9a, 0x9a, 0x9f));
-    painter.drawRoundedRect(QRectF(rect()), height() / 2.0, height() / 2.0);
+    const qreal hover = m_available && !m_loading ? m_fader->hover() : 0;
+    const qreal inset = (m_available ? m_fader->press() : 0) * 2;
+    painter.setBrush(m_available ? HoverFader::mix(Theme::ink, QColor(0x33, 0x33, 0x37), hover) : QColor(0x9a, 0x9a, 0x9f));
+    const QRectF pill = QRectF(rect()).adjusted(inset, inset, -inset, -inset);
+    painter.drawRoundedRect(pill, pill.height() / 2.0, pill.height() / 2.0);
 
     const QFont font = Theme::sans(14, QFont::Medium);
     painter.setFont(font);
