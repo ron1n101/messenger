@@ -1,8 +1,8 @@
 #include "app/envelope.h"
 #include "net/json_codec.h"
-#include "QJsonArray"
-#include "QJsonDocument"
-#include "QJsonObject"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 Bytes EnvelopeCodec::encode (const Envelope &envelope)
 {
