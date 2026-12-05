@@ -9,6 +9,7 @@
 #include <QFrame>
 #include <QGraphicsOpacityEffect>
 #include <QKeyEvent>
+#include <QPointer>
 #include <QPropertyAnimation>
 #include <QResizeEvent>
 #include <QSettings>
@@ -62,26 +63,51 @@ namespace {
     // `rise`: also let it come up from a few pixels lower (messages).
     void fadeIn(QWidget *widget, int ms = 200, int rise = 0)
     {
+        // A fade that is still running on this widget (fast clicks through the chats) is stopped
+        // first: installing a new effect deletes the old one, and the old animation must not
+        // touch it after that (that was a use-after-free -> crash).
+        const QString name = QStringLiteral("fadeIn");
+        const QMargins margins = widget->property("fadeMargins").isValid()
+                                     ? widget->property("fadeMargins").value<QMargins>()
+                                     : widget->contentsMargins();
+        for (QVariantAnimation *old : widget->findChildren<QVariantAnimation *>(name, Qt::FindDirectChildrenOnly))
+        {
+            old->disconnect();
+            old->stop();
+            old->deleteLater();
+        }
+        widget->setProperty("fadeMargins", QVariant::fromValue(margins));
+        widget->setContentsMargins(margins);
+
         auto *effect = new QGraphicsOpacityEffect(widget);
         effect->setOpacity(0);
         widget->setGraphicsEffect(effect);
+        QPointer<QGraphicsOpacityEffect> guard(effect);
         auto *animation = new QVariantAnimation(widget);
+        animation->setObjectName(name);
         animation->setDuration(ms);
         animation->setStartValue(0.0);
         animation->setEndValue(1.0);
         animation->setEasingCurve(QEasingCurve::OutCubic);
-        const QMargins margins = widget->contentsMargins();
-        QObject::connect(animation, &QVariantAnimation::valueChanged, widget, [widget, effect, rise, margins](const QVariant &v) {
+        QObject::connect(animation, &QVariantAnimation::valueChanged, widget, [widget, guard, rise, margins](const QVariant &v) {
             const qreal t = v.toReal();
-            effect->setOpacity(t);
+            if (guard)
+            {
+                guard->setOpacity(t);
+            }
             if (rise > 0)
             {
                 widget->setContentsMargins(margins.left(), margins.top() + static_cast<int>(rise * (1 - t)),
                                            margins.right(), margins.bottom());
             }
         });
-        QObject::connect(animation, &QVariantAnimation::finished, widget, [widget]() {
-            widget->setGraphicsEffect(nullptr);  // crisp text again
+        QObject::connect(animation, &QVariantAnimation::finished, widget, [widget, guard, margins]() {
+            widget->setContentsMargins(margins);
+            widget->setProperty("fadeMargins", QVariant());
+            if (guard && widget->graphicsEffect() == guard)
+            {
+                widget->setGraphicsEffect(nullptr);  // crisp text again
+            }
         });
         animation->start(QAbstractAnimation::DeleteWhenStopped);
     }
