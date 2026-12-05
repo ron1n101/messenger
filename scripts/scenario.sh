@@ -5,7 +5,8 @@
 #   scripts/scenario.sh replay    - the same ciphertext delivered twice
 #   scripts/scenario.sh tamper    - ciphertext modified in transit
 #   scripts/scenario.sh reorder   - messages arrive in reverse order
-#   scripts/scenario.sh all       - all four, one after another
+#   scripts/scenario.sh group     - a group of three; an outsider tries to add himself
+#   scripts/scenario.sh all       - all five, one after another
 #
 # Every run gets a clean temporary database and its own server on $PORT (8765 by default);
 # alice and bob read their commands from files. Logs go to
@@ -33,7 +34,7 @@ else
 fi
 
 usage() {
-    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 }
 
@@ -124,6 +125,29 @@ EOF
 /quit
 EOF
         ;;
+    group)
+        cat > "$dir/alice.cmds" <<'EOF'
+/wait 1500
+/newgroup Диплом bob carol
+Всім привіт від Аліси!
+/wait 7000
+Друге повідомлення в групу.
+/wait 3000
+/quit
+EOF
+        cat > "$dir/bob.cmds" <<'EOF'
+/wait 13000
+/quit
+EOF
+        cat > "$dir/carol.cmds" <<'EOF'
+/wait 4500
+/group Диплом
+Привіт від Керол!
+/wait 8000
+/quit
+EOF
+        # mallory.cmds is written while the scenario runs: she needs the real group id
+        ;;
     *)
         usage
         ;;
@@ -204,6 +228,21 @@ verify() {
         check "Bob's reply reached Alice" decrypted_once "$alice" "Сесія не зламалась."
         check "The server never saw the plaintext" server_never_saw "$server" "Сума"
         ;;
+    group)
+        local carol="$dir/carol.log"
+        check "Bob got Alice's group message" decrypted_once "$bob" "Всім привіт від Аліси!"
+        check "Carol got Alice's group message" decrypted_once "$carol" "Всім привіт від Аліси!"
+        check "Alice got Carol's reply to the group" decrypted_once "$alice" "Привіт від Керол!"
+        check "Bob got Carol's reply to the group" decrypted_once "$bob" "Привіт від Керол!"
+        check "The server relayed ordinary pairwise messages (alice -> bob, alice -> carol)" \
+            bash -c "grep -qF 'alice -> bob' '$server' && grep -qF 'alice -> carol' '$server'"
+        check "Mallory's forged member list was rejected by Bob" \
+            has_line_re "$bob" "REJECTED.*(not a member|не є учасником)"
+        check "Mallory's text never reached Bob" never_decrypted "$bob" "Мелорі тепер теж у групі"
+        check "The group still works after the attempt" decrypted_once "$bob" "Друге повідомлення в групу."
+        check "The server never saw the group name or the texts" \
+            bash -c "! grep -qF 'Диплом' '$server' && ! grep -qF 'Керол' '$server'"
+        ;;
     reorder)
         check "Received in reverse order: Третє, Друге, Перше" \
             received_in_order "$bob" "Третє" "Друге" "Перше"
@@ -219,6 +258,33 @@ verify() {
 }
 
 # ---------------------------------------------------------------- running
+
+# alice, bob and carol in the background; mallory joins later, once alice's log shows the group id.
+run_group() {
+    local dir="$1" pids=() who
+    for who in bob carol alice; do
+        "$CLI" --server "$SERVER_URL" --user "$who" --password "$PASSWORD" --lab --lang "$LANGUAGE" \
+            < "$dir/$who.cmds" > "$dir/$who.log" 2>&1 &
+        pids+=($!)
+    done
+    local id=""
+    for _ in $(seq 1 100); do
+        id="$(grep -oE 'id [0-9a-f-]{36}' "$dir/alice.log" 2>/dev/null | head -1 | cut -d' ' -f2 || true)"
+        [[ -n "$id" ]] && break
+        sleep 0.1
+    done
+    sleep 4
+    cat > "$dir/mallory.cmds" <<EOF
+/wait 1500
+/chat bob
+/forgegroup $id Диплом alice,bob,carol,mallory | Мелорі тепер теж у групі
+/wait 2000
+/quit
+EOF
+    "$CLI" --server "$SERVER_URL" --user mallory --password "$PASSWORD" --lab --lang "$LANGUAGE" \
+        < "$dir/mallory.cmds" > "$dir/mallory.log" 2>&1 || true
+    for pid in "${pids[@]}"; do wait "$pid" || true; done
+}
 
 run_one() {
     local name="$1"
@@ -257,24 +323,29 @@ EOF
         exit 1
     fi
 
-    "$CLI" --server "$SERVER_URL" --user bob --password "$PASSWORD" --lab --lang "$LANGUAGE" < "$dir/bob.cmds" > "$dir/bob.log" 2>&1 &
-    local bob_pid=$!
-    "$CLI" --server "$SERVER_URL" --user alice --password "$PASSWORD" --lab --lang "$LANGUAGE" < "$dir/alice.cmds" > "$dir/alice.log" 2>&1 || true
-    wait "$bob_pid" || true
+    if [[ "$name" == "group" ]]; then
+        run_group "$dir"
+    else
+        "$CLI" --server "$SERVER_URL" --user bob --password "$PASSWORD" --lab --lang "$LANGUAGE" < "$dir/bob.cmds" > "$dir/bob.log" 2>&1 &
+        local bob_pid=$!
+        "$CLI" --server "$SERVER_URL" --user alice --password "$PASSWORD" --lab --lang "$LANGUAGE" < "$dir/alice.cmds" > "$dir/alice.log" 2>&1 || true
+        wait "$bob_pid" || true
+    fi
 
     kill "$server_pid" 2>/dev/null || true
     wait "$server_pid" 2>/dev/null || true
     trap - EXIT
 
-    echo "--- alice.log ---";  cat "$dir/alice.log"
-    echo "--- bob.log ---";    cat "$dir/bob.log"
+    for who in alice bob carol mallory; do
+        if [[ -f "$dir/$who.log" ]]; then echo "--- $who.log ---"; cat "$dir/$who.log"; fi
+    done
     echo "--- server.log (relay log) ---"; grep -F 'RELAY' "$dir/server.log" || true
 
     verify "$name" "$dir"
 }
 
 if [[ "$1" == "all" ]]; then
-    for scenario in dialog replay tamper reorder; do
+    for scenario in dialog replay tamper reorder group; do
         run_one "$scenario"
     done
 else
