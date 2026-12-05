@@ -65,6 +65,10 @@ right column: "+ Add" (any member), "remove" next to a member (only the group's 
 message goes to each member as a separate copy encrypted with their own session, the ticks are
 for all members together, the right column lists the members and the pairwise sessions, and a
 forged member list shows up as a rejected message. The "Groups" chip filters the chat list.
+The window adapts to its size, down to 560x520 (three clients side by side on 1920x1080): the
+right column slides over the chat (the (i) button), the "Chats" list shrinks to avatars, and in the
+narrowest window there is one column - the list or the chat with "back". The list's edge can be
+dragged (double-click collapses it); the width is remembered.
 Everything that isn't there yet is marked "To be soon…" (password sign-in, calls, attachments,
 Safety Number, settings).
 

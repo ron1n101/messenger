@@ -10,6 +10,8 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QRegularExpression>
+#include <QScrollArea>
+#include <QFrame>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -55,7 +57,9 @@ namespace {
 LoginWindow::LoginWindow(const QUrl &serverUrl, QWidget *parent) : QWidget(parent), m_serverUrl(serverUrl)
 {
     setWindowTitle(I18n::t("Tirelys — вхід", "Tirelys — sign in"));
-    setMinimumWidth(980);  // the height follows the form (layoutCard)
+    // Small enough for three windows side by side on 1920x1080: the statue steps aside in a narrow
+    // window, and the form scrolls in a low one (layoutCard).
+    setMinimumSize(520, 520);
 
     m_card = new Panel(kCardRadius, Qt::white, Qt::transparent, this);
     m_card->installEventFilter(this);
@@ -220,7 +224,18 @@ LoginWindow::LoginWindow(const QUrl &serverUrl, QWidget *parent) : QWidget(paren
     footer->addStretch();
     formLayout->addLayout(footer);
 
-    cardLayout->addWidget(m_form, 1);
+    m_formScroll = new QScrollArea(m_card);
+    m_formScroll->setWidgetResizable(true);
+    m_formScroll->setFrameShape(QFrame::NoFrame);
+    m_formScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_formScroll->setStyleSheet(QStringLiteral(
+        "QScrollArea { background: transparent; } QScrollArea > QWidget > QWidget { background: transparent; }"
+        "QScrollBar:vertical { width: 8px; background: transparent; margin: 24px 2px; }"
+        "QScrollBar::handle:vertical { background: rgba(11,11,11,0.18); border-radius: 3px; min-height: 30px; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }"));
+    m_formScroll->setWidget(m_form);
+    cardLayout->addWidget(m_formScroll, 1);
 
     // ---------------- right half: the ASCII statue ----------------
     m_statue = new AsciiStatue(m_card);
@@ -404,19 +419,25 @@ void LoginWindow::keyPressEvent(QKeyEvent *event)
 
 void LoginWindow::layoutCard()
 {
-    // The card is placed by hand, so its layout can't stop the window from getting too small:
-    // without this the fields were squeezed on top of each other in a low window.
-    // The window may not get lower than the form needs (sign-up has one field more, an error
-    // adds a line), and the margins give up space before the form does.
-    // On a low screen the decorative "other ways" row is the first thing to go.
-    const int othersHeight = m_others->sizeHint().height() + 20;  // + the column's spacing
-    const int full = m_card->minimumSizeHint().height() + (m_others->isHidden() ? othersHeight : 0);
-    const int compact = full - othersHeight;
-    const int minimumHeight = compact + 2 * 24;
-    if (minimumHeight != minimumSize().height())
+    // The card fills the window minus the margins; the margins shrink in a small window.
+    // Narrow window: no statue, the form takes the whole card. Low window: the decorative
+    // "other ways" row goes first, and if the form still doesn't fit it scrolls.
+    const bool narrow = width() < 900;
+    if (m_statue->isHidden() != narrow)
     {
-        setMinimumHeight(minimumHeight);  // grows the window if it's lower; then we're called again
+        m_statue->setVisible(!narrow);
     }
+    const int pad = narrow ? 24 : 48;
+    m_form->layout()->setContentsMargins(pad, narrow ? 28 : 44, pad, narrow ? 20 : 36);
+
+    // How tall the form wants to be at the width it will get (wrapped labels grow taller when narrow).
+    const int cardWidthGuess = qMin(1200, width() - 2 * (width() < 1000 ? 8 : qBound(24, (width() - 1200) / 2, 120)));
+    const int formWidth = narrow ? cardWidthGuess : cardWidthGuess / 2;
+    const int formHeight = m_form->hasHeightForWidth() ? m_form->heightForWidth(formWidth)
+                                                       : m_form->minimumSizeHint().height();
+    const int othersHeight = m_others->sizeHint().height() + 20;  // + the column's spacing
+    const int full = qMax(formHeight, m_form->minimumSizeHint().height()) + (m_others->isHidden() ? othersHeight : 0) + 2;
+    const int compact = full - othersHeight;
     const bool roomForOthers = height() - 2 * 24 >= full;
     if (m_others->isHidden() == roomForOthers)
     {
@@ -424,11 +445,11 @@ void LoginWindow::layoutCard()
     }
     const int needed = roomForOthers ? full : compact;
 
-    // Margins like the mockup (70 top/bottom, 120 on the sides), card at most 1200 wide.
-    const int marginX = qBound(24, (width() - 1200) / 2, 120);
-    const int marginY = qBound(24, qMin(height() / 12, (height() - needed) / 2), 70);
+    // The vertical margin gives up space before the form starts to scroll.
+    const int marginX = width() < 1000 ? 8 : qBound(24, (width() - 1200) / 2, 120);
+    const int marginY = qBound(8, qMin(height() / 12, (height() - needed) / 2), 70);
     const int cardWidth = qMin(1200, width() - 2 * marginX);
-    m_card->setGeometry((width() - cardWidth) / 2, marginY, cardWidth, qMax(needed, height() - 2 * marginY));
+    m_card->setGeometry((width() - cardWidth) / 2, marginY, cardWidth, height() - 2 * marginY);
 }
 
 bool LoginWindow::eventFilter(QObject *watched, QEvent *event)

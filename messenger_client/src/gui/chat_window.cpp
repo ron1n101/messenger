@@ -4,8 +4,14 @@
 #include "gui/overlays.h"
 #include "gui/theme.h"
 #include "gui/widgets.h"
+#include <QAbstractButton>
 #include <QFile>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
+#include <QKeyEvent>
+#include <QPropertyAnimation>
+#include <QResizeEvent>
+#include <QSettings>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
@@ -46,6 +52,152 @@ namespace {
         line->setStyleSheet(QStringLiteral("background: rgba(0,0,0,0.08); border: none;"));
         return line;
     }
+
+    constexpr int kListMin = 260;        // the chat list can be dragged between these
+    constexpr int kListMax = 420;
+    constexpr int kListCollapsed = 76;   // avatars only
+    constexpr int kAsideWidth = 300;
+
+    // Fade a widget in (new message, another chat, the list / chat page in one-column mode).
+    // `rise`: also let it come up from a few pixels lower (messages).
+    void fadeIn(QWidget *widget, int ms = 200, int rise = 0)
+    {
+        auto *effect = new QGraphicsOpacityEffect(widget);
+        effect->setOpacity(0);
+        widget->setGraphicsEffect(effect);
+        auto *animation = new QVariantAnimation(widget);
+        animation->setDuration(ms);
+        animation->setStartValue(0.0);
+        animation->setEndValue(1.0);
+        animation->setEasingCurve(QEasingCurve::OutCubic);
+        const QMargins margins = widget->contentsMargins();
+        QObject::connect(animation, &QVariantAnimation::valueChanged, widget, [widget, effect, rise, margins](const QVariant &v) {
+            const qreal t = v.toReal();
+            effect->setOpacity(t);
+            if (rise > 0)
+            {
+                widget->setContentsMargins(margins.left(), margins.top() + static_cast<int>(rise * (1 - t)),
+                                           margins.right(), margins.bottom());
+            }
+        });
+        QObject::connect(animation, &QVariantAnimation::finished, widget, [widget]() {
+            widget->setGraphicsEffect(nullptr);  // crisp text again
+        });
+        animation->start(QAbstractAnimation::DeleteWhenStopped);
+    }
+
+    // "All" / "Groups" in the chat list: a pill that turns black when selected; both the hover
+    // and the selection fade.
+    class Chip : public QAbstractButton
+    {
+    public:
+        Chip(const QString &text, QWidget *parent) : QAbstractButton(parent)
+        {
+            setText(text);
+            setCheckable(true);
+            setAutoExclusive(true);
+            setCursor(Qt::PointingHandCursor);
+            setFont(Theme::sans(13, QFont::Medium));
+            setFixedHeight(36);
+            m_fader = new HoverFader(this);
+            m_animation.setDuration(200);
+            m_animation.setEasingCurve(QEasingCurve::OutCubic);
+            connect(&m_animation, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+                m_on = v.toReal();
+                update();
+            });
+            connect(this, &QAbstractButton::toggled, this, [this](bool on) {
+                m_animation.stop();
+                m_animation.setStartValue(m_on);
+                m_animation.setEndValue(on ? 1.0 : 0.0);
+                m_animation.start();
+            });
+        }
+        QSize sizeHint() const override
+        {
+            return QSize(qMax(58, QFontMetrics(font()).horizontalAdvance(text()) + 32), 36);
+        }
+
+    protected:
+        void paintEvent(QPaintEvent *) override
+        {
+            QPainter painter(this);
+            painter.setRenderHint(QPainter::Antialiasing);
+            const QRectF area = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+            const QColor border = HoverFader::mix(QColor(0xd3, 0xd3, 0xd7), Theme::ink, qMax(m_on, m_fader->hover()));
+            painter.setPen(QPen(border, 1));
+            painter.setBrush(QColor(11, 11, 11, static_cast<int>(255 * m_on)));
+            painter.drawRoundedRect(area, area.height() / 2, area.height() / 2);
+            painter.setPen(HoverFader::mix(Theme::ink, Qt::white, m_on));
+            painter.setFont(font());
+            painter.drawText(rect(), Qt::AlignCenter, text());
+        }
+
+    private:
+        HoverFader *m_fader = nullptr;
+        qreal m_on = 0;
+        QVariantAnimation m_animation;
+    };
+
+    // The edge between the chat list and the chat: drag it to resize the list (like in Telegram),
+    // double-click to collapse / expand it. A thin line shows up on hover.
+    class ListHandle : public QWidget
+    {
+    public:
+        std::function<void()> onPress;
+        std::function<void(int)> onDrag;  // dx from the press
+        std::function<void()> onRelease;
+        std::function<void()> onDoubleClick;
+
+        explicit ListHandle(QWidget *parent) : QWidget(parent)
+        {
+            setCursor(Qt::SplitHCursor);
+            setToolTip(I18n::t("Потягніть, щоб змінити ширину; подвійний клік — згорнути",
+                               "Drag to resize; double-click to collapse"));
+            m_fader = new HoverFader(this);
+        }
+
+    protected:
+        void paintEvent(QPaintEvent *) override
+        {
+            const qreal t = qMax(m_fader->hover(), m_dragging ? 1.0 : 0.0);
+            if (t <= 0) return;
+            QPainter painter(this);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(11, 11, 11, static_cast<int>(70 * t)));
+            const qreal h = qMin<qreal>(56, height() * 0.3);
+            painter.drawRoundedRect(QRectF(width() / 2.0 - 1.5, (height() - h) / 2, 3, h), 1.5, 1.5);
+        }
+        void mousePressEvent(QMouseEvent *event) override
+        {
+            if (event->button() != Qt::LeftButton) return;
+            m_dragging = true;
+            m_pressX = event->globalPosition().x();
+            if (onPress) onPress();
+            update();
+        }
+        void mouseMoveEvent(QMouseEvent *event) override
+        {
+            if (m_dragging && onDrag) onDrag(static_cast<int>(event->globalPosition().x() - m_pressX));
+        }
+        void mouseReleaseEvent(QMouseEvent *) override
+        {
+            if (!m_dragging) return;
+            m_dragging = false;
+            if (onRelease) onRelease();
+            update();
+        }
+        void mouseDoubleClickEvent(QMouseEvent *) override
+        {
+            if (onDoubleClick) onDoubleClick();
+        }
+
+    private:
+        HoverFader *m_fader = nullptr;
+        bool m_dragging = false;
+        qreal m_pressX = 0;
+    };
 
     QScrollArea *transparentScroll(QWidget *parent)
     {
@@ -159,20 +311,28 @@ ChatWindow::ChatWindow(ChatEngine *engine, QWidget *parent) : QWidget(parent), m
 {
     m_engine->setParent(nullptr);
     setWindowTitle(QStringLiteral("Tirelys — %1").arg(m_engine->username()));
-    setMinimumSize(1200, 700);
+    // Small enough for three windows side by side on 1920x1080 (or a 2x2 grid).
+    setMinimumSize(560, 520);
+    resize(1280, 820);
 
     // The "glass" frame with four columns inside: menu, chat list, conversation, peer info.
+    // How many of them are shown, and how, depends on the width (relayout()).
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(32, 32, 32, 32);
+    m_outer = outer;
     auto *frame = new Panel(40, QColor(255, 255, 255, 89), QColor(255, 255, 255, 217), this);
+    m_frame = frame;
     outer->addWidget(frame);
     auto *columns = new QHBoxLayout(frame);
+    m_columns = columns;
     columns->setContentsMargins(16, 16, 16, 16);
     columns->setSpacing(16);
-    columns->addWidget(buildNav());
+    m_nav = buildNav();
+    columns->addWidget(m_nav);
     columns->addWidget(buildList());
 
     auto *main = new Panel(28, QColor(255, 255, 255, 153), Qt::white, frame);
+    m_main = main;
     auto *mainLayout = new QVBoxLayout(main);
     mainLayout->setContentsMargins(1, 1, 1, 1);
     m_center = new QStackedWidget(main);
@@ -184,6 +344,58 @@ ChatWindow::ChatWindow(ChatEngine *engine, QWidget *parent) : QWidget(parent), m
     columns->addWidget(main, 1);
     columns->addWidget(buildAside());
     m_aside->hide();
+
+    // The list's edge can be dragged; the width and "collapsed" are remembered.
+    QSettings settings;
+    m_listWidth = qBound(kListMin, settings.value(QStringLiteral("chatListWidth"), 300).toInt(), kListMax);
+    m_listCollapsed = settings.value(QStringLiteral("chatListCollapsed"), false).toBool();
+    auto *handle = new ListHandle(frame);
+    m_listHandle = handle;
+    handle->onPress = [this]() { m_dragStartWidth = m_listPanel->width(); };
+    handle->onDrag = [this](int dx) {
+        const int wanted = m_dragStartWidth + dx;
+        if (m_listCompact)
+        {
+            if (wanted > 160 && !m_listAnimation.state())
+            {
+                m_listCollapsed = false;
+                m_listWidth = kListMin;
+                relayout();
+            }
+            return;
+        }
+        if (wanted < 200)
+        {
+            m_listCollapsed = true;  // pulled past the edge: snap to avatars
+            relayout();
+            return;
+        }
+        m_listWidth = qBound(kListMin, wanted, kListMax);
+        m_listAnimation.stop();
+        setListWidth(m_listWidth);
+    };
+    handle->onRelease = [this]() { saveListState(); };
+    handle->onDoubleClick = [this]() {
+        m_listCollapsed = !m_listCompact;
+        relayout();
+        saveListState();
+    };
+    m_listPanel->installEventFilter(this);
+    m_main->installEventFilter(this);
+    m_chatView->installEventFilter(this);
+
+    m_listAnimation.setDuration(240);
+    m_listAnimation.setEasingCurve(QEasingCurve::OutCubic);
+    connect(&m_listAnimation, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant &value) { setListWidth(value.toInt()); });
+    m_asideAnimation.setDuration(240);
+    m_asideAnimation.setEasingCurve(QEasingCurve::OutCubic);
+    connect(&m_asideAnimation, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        m_aside->move(value.toInt(), m_aside->y());
+    });
+    connect(&m_asideAnimation, &QVariantAnimation::finished, this, [this]() {
+        if (!m_asideOpen) m_aside->hide();
+    });
 
     // Engine signals.
     ChatEngine *e = m_engine.get();
@@ -250,14 +462,18 @@ QWidget *ChatWindow::buildNav()
 QWidget *ChatWindow::buildList()
 {
     auto *section = new Panel(28, QColor(255, 255, 255, 153), Qt::white, this);
+    m_listPanel = section;
     section->setFixedWidth(300);
     auto *layout = new QVBoxLayout(section);
+    m_listPanelLayout = layout;
     layout->setContentsMargins(16, 28, 16, 16);
     layout->setSpacing(18);
 
     auto *header = new QHBoxLayout();
+    m_listHeader = header;
     header->setContentsMargins(8, 0, 8, 0);
-    header->addWidget(label(I18n::t("Повідомлення", "Messages"), Theme::sans(28), Theme::ink, section));
+    m_listTitle = label(I18n::t("Чати", "Chats"), Theme::sans(28), Theme::ink, section);
+    header->addWidget(m_listTitle);
     header->addStretch();
     auto *add = new IconButton(QStringLiteral("plus"), 44, true, section);
     add->setToolTip(I18n::t("Новий чат", "New chat"));
@@ -274,36 +490,23 @@ QWidget *ChatWindow::buildList()
     layout->addWidget(m_search);
     connect(m_search, &QLineEdit::textChanged, this, &ChatWindow::refreshList);
 
-    auto *filters = new QHBoxLayout();
+    m_filtersBox = new QWidget(section);
+    auto *filters = new QHBoxLayout(m_filtersBox);
     filters->setContentsMargins(4, 0, 4, 0);
     filters->setSpacing(8);
     // "All" / "Groups": the selected chip is black.
-    auto chip = [section](const QString &text) {
-        auto *button = new QPushButton(text, section);
-        button->setCheckable(true);
-        button->setAutoExclusive(true);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setFont(Theme::sans(13, QFont::Medium));
-        button->setFixedHeight(36);
-        button->setMinimumWidth(58);
-        button->setStyleSheet(QStringLiteral(
-            "QPushButton { background: transparent; color: #0b0b0b; border: 1px solid #d3d3d7;"
-            " border-radius: 18px; padding: 0 16px; }"
-            "QPushButton:hover { border-color: #0b0b0b; }"
-            "QPushButton:checked { background: #0b0b0b; color: #ffffff; border-color: #0b0b0b; }"));
-        return button;
-    };
+    auto chip = [this](const QString &text) { return new Chip(text, m_filtersBox); };
     auto *all = chip(I18n::t("Усі", "All"));
     auto *groups = chip(I18n::t("Групи", "Groups"));
     all->setChecked(true);
     filters->addWidget(all);
     filters->addWidget(groups);
     filters->addStretch();
-    connect(groups, &QPushButton::toggled, this, [this](bool checked) {
+    connect(groups, &QAbstractButton::toggled, this, [this](bool checked) {
         m_groupsOnly = checked;
         refreshList();
     });
-    layout->addLayout(filters);
+    layout->addWidget(m_filtersBox);
 
     auto *scroll = transparentScroll(section);
     m_listHost = new QWidget(scroll);
@@ -363,8 +566,15 @@ QWidget *ChatWindow::buildChatView()
     // Header: the peer, "end-to-end encrypted", calls (To be soon…).
     auto *header = new QWidget(view);
     auto *headerRow = new QHBoxLayout(header);
+    m_headerBox = header;
     headerRow->setContentsMargins(24, 16, 24, 16);
     headerRow->setSpacing(14);
+    // one-column mode: back to the list
+    m_backButton = new IconButton(QStringLiteral("back"), 40, false, header);
+    m_backButton->setToolTip(I18n::t("До списку чатів", "Back to the chats"));
+    m_backButton->hide();
+    headerRow->addWidget(m_backButton);
+    connect(m_backButton, &IconButton::clicked, this, [this]() { showListPage(true); });
     m_headerAvatar = new Avatar(52, header);
     headerRow->addWidget(m_headerAvatar);
     auto *who = new QVBoxLayout();
@@ -379,7 +589,9 @@ QWidget *ChatWindow::buildChatView()
     secure->addStretch();
     who->addLayout(secure);
     headerRow->addLayout(who, 1);
-    auto *calls = new QVBoxLayout();
+    m_callsBox = new QWidget(header);
+    auto *calls = new QVBoxLayout(m_callsBox);
+    calls->setContentsMargins(0, 0, 0, 0);
     calls->setSpacing(6);
     calls->setAlignment(Qt::AlignRight);
     auto *buttons = new QHBoxLayout();
@@ -394,7 +606,12 @@ QWidget *ChatWindow::buildChatView()
     }
     calls->addLayout(buttons);
     calls->addWidget(new SoonTag(I18n::t("Дзвінки · To be soon…", "Calls · To be soon…"), header), 0, Qt::AlignRight);
-    headerRow->addLayout(calls);
+    headerRow->addWidget(m_callsBox);
+    // the right column: hide / show it (or slide it over the chat in a narrow window)
+    m_infoButton = new IconButton(QStringLiteral("info"), 44, false, header);
+    m_infoButton->setToolTip(I18n::t("Про чат", "Chat info"));
+    headerRow->addWidget(m_infoButton, 0, Qt::AlignTop);
+    connect(m_infoButton, &IconButton::clicked, this, &ChatWindow::toggleAside);
     layout->addWidget(header);
     layout->addWidget(divider(view));
 
@@ -439,6 +656,7 @@ QWidget *ChatWindow::buildChatView()
 
     // Composer. Attachments and voice messages are "To be soon…".
     auto *composer = new QWidget(view);
+    m_composerBox = composer;
     auto *composerColumn = new QVBoxLayout(composer);
     composerColumn->setContentsMargins(24, 12, 24, 18);
     composerColumn->setSpacing(8);
@@ -459,14 +677,18 @@ QWidget *ChatWindow::buildChatView()
     row->addWidget(m_composer, 1);
     row->addWidget(mic);
     row->addWidget(send);
+    m_clipButton = clip;
+    m_micButton = mic;
     composerColumn->addLayout(row);
-    auto *soon = new QHBoxLayout();
+    m_soonLine = new QWidget(composer);
+    auto *soon = new QHBoxLayout(m_soonLine);
+    soon->setContentsMargins(0, 0, 0, 0);
     soon->setSpacing(8);
     soon->addStretch();
-    soon->addWidget(label(I18n::t("Вкладення та голосові:", "Attachments and voice:"), Theme::sans(11), Theme::muted, composer));
-    soon->addWidget(new SoonTag(QStringLiteral("To be soon…"), composer));
+    soon->addWidget(label(I18n::t("Вкладення та голосові:", "Attachments and voice:"), Theme::sans(11), Theme::muted, m_soonLine));
+    soon->addWidget(new SoonTag(QStringLiteral("To be soon…"), m_soonLine));
     soon->addStretch();
-    composerColumn->addLayout(soon);
+    composerColumn->addWidget(m_soonLine);
     layout->addWidget(composer);
     connect(send, &IconButton::clicked, this, &ChatWindow::sendCurrent);
     connect(m_composer, &QLineEdit::returnPressed, this, &ChatWindow::sendCurrent);
@@ -482,6 +704,10 @@ QWidget *ChatWindow::buildAside()
     outer->setContentsMargins(20, 24, 20, 20);
     m_asidePages = new QStackedWidget(m_aside);
     outer->addWidget(m_asidePages);
+    m_asideClose = new IconButton(QStringLiteral("close"), 36, false, m_aside);
+    m_asideClose->setToolTip(I18n::t("Закрити (Esc)", "Close (Esc)"));
+    m_asideClose->hide();
+    connect(m_asideClose, &IconButton::clicked, this, [this]() { slideAside(false); });
 
     // ---- "About the peer" page ----
     auto *info = new QWidget(m_asidePages);
@@ -580,7 +806,10 @@ QWidget *ChatWindow::buildAside()
     journal->setToolTip(I18n::t("Що відбувається під капотом: X3DH, шифрування, відхилені повідомлення",
                                 "What happens under the hood: X3DH, encryption, rejected messages"));
     layout->addWidget(journal);
-    m_asidePages->addWidget(info);
+    // in a low window the info page scrolls instead of squeezing its cards
+    auto *infoScroll = transparentScroll(m_asidePages);
+    infoScroll->setWidget(info);
+    m_asidePages->addWidget(infoScroll);
 
     // ---- "Technical log" page ----
     auto *logPage = new QWidget(m_asidePages);
@@ -727,7 +956,12 @@ void ChatWindow::openChat(const QString &key)
     updateAside();
     updateOffline();
     m_center->setCurrentWidget(m_chatView);
-    m_aside->show();
+    fadeIn(m_messagesHost, 180);
+    if (m_singleColumn)
+    {
+        showListPage(false);
+    }
+    updateAsideVisibility();
     refreshList();
     m_composer->setFocus();
 }
@@ -798,7 +1032,7 @@ void ChatWindow::renderMessages()
     scrollToBottom();
 }
 
-void ChatWindow::appendToView(const Message &message)
+void ChatWindow::appendToView(const Message &message, bool animate)
 {
     QWidget *widget = nullptr;
     Qt::Alignment align;
@@ -833,6 +1067,10 @@ void ChatWindow::appendToView(const Message &message)
         index = m_messagesLayout->indexOf(m_sessionPill);
     }
     m_messagesLayout->insertWidget(index, widget, 0, align);
+    if (animate)
+    {
+        fadeIn(widget, 240, 14);  // comes up from a little lower
+    }
 }
 
 void ChatWindow::scrollToBottom()
@@ -875,7 +1113,7 @@ void ChatWindow::sendCurrent()
     }
     else
     {
-        appendToView(message);
+        appendToView(message, true);
         m_scroll->setProperty("stickToBottom", true);
         scrollToBottom();
     }
@@ -1194,7 +1432,7 @@ void ChatWindow::addIncoming(const QString &key, const Message &message)
     chat.lastActivity = message.time;
     if (key == m_current)
     {
-        firstToday ? renderMessages() : appendToView(message);
+        firstToday ? renderMessages() : appendToView(message, true);
         updateAside();
     }
     else
@@ -1215,7 +1453,7 @@ void ChatWindow::onRejected(const QString &from, const QString &reason)
     chat.lastActivity = message.time;
     if (from == m_current)
     {
-        appendToView(message);
+        appendToView(message, true);
     }
     else
     {
@@ -1295,6 +1533,292 @@ void ChatWindow::onConnection(bool online, int retryInSeconds)
 }
 
 // ------------------------------------------------------------------ background
+
+// ------------------------------------------------------------------ adapting to the size
+
+void ChatWindow::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    relayout();
+}
+
+void ChatWindow::relayout()
+{
+    const int width = this->width();
+    // Tighter frame in a small window.
+    const bool small = width < 1000;
+    const int outer = small ? 8 : 32;
+    const int inner = small ? 8 : 16;
+    const int spacing = small ? 8 : 16;
+    m_outer->setContentsMargins(outer, outer, outer, outer);
+    m_columns->setContentsMargins(inner, inner, inner, inner);
+    m_columns->setSpacing(spacing);
+
+    const bool showNav = width >= 1100;
+    m_nav->setVisible(showNav);
+    const int available = width - 2 * outer - 2 * inner - (showNav ? m_nav->width() + spacing : 0);
+
+    // Narrowest: one column, either the list or the chat (with "back").
+    const bool wasSingle = m_singleColumn;
+    m_singleColumn = width < 600;
+    if (m_singleColumn && !wasSingle)
+    {
+        m_showListPage = m_current.isEmpty();  // keep the open chat on screen
+    }
+    if (m_singleColumn)
+    {
+        m_listAnimation.stop();
+        m_listHandle->hide();
+        setAsideOverlay(true);
+        const bool list = m_showListPage || m_current.isEmpty();
+        m_listPanel->setMinimumWidth(0);
+        m_listPanel->setMaximumWidth(QWIDGETSIZE_MAX);
+        setListCompact(false);
+        m_listPanel->setVisible(list);
+        m_main->setVisible(!list);
+        m_backButton->show();
+        updateAsideVisibility();
+        return;
+    }
+    m_backButton->hide();
+    m_listPanel->show();
+    m_main->show();
+
+    // The list: the user's width, or avatars only - by choice or because the chat would get
+    // too narrow (under ~380 px) next to a full list.
+    const bool tooNarrow = available - m_listWidth - spacing < 380;
+    const int listWidth = (m_listCollapsed || tooNarrow) ? kListCollapsed : m_listWidth;
+    if (m_listPanel->maximumWidth() == QWIDGETSIZE_MAX)
+    {
+        setListWidth(listWidth);  // coming back from one column: no animation
+    }
+    else if (listWidth != m_listPanel->width() && m_listAnimation.endValue().toInt() != listWidth)
+    {
+        animateListWidth(listWidth);
+    }
+    else if (m_listAnimation.state() != QAbstractAnimation::Running)
+    {
+        setListWidth(listWidth);
+    }
+    m_listHandle->setVisible(!tooNarrow);
+    QTimer::singleShot(0, this, [this]() { placeListHandle(); });  // after the layout has moved things
+
+    // The right column stays docked while the chat keeps ~420 px next to it, else it floats.
+    const bool docked = available - listWidth - spacing - kAsideWidth - spacing >= 420;
+    setAsideOverlay(!docked);
+    updateAsideVisibility();
+}
+
+void ChatWindow::setListWidth(int width)
+{
+    m_listPanel->setFixedWidth(width);
+    setListCompact(width < 170);
+}
+
+void ChatWindow::animateListWidth(int target)
+{
+    m_listAnimation.stop();
+    m_listAnimation.setStartValue(m_listPanel->width());
+    m_listAnimation.setEndValue(target);
+    m_listAnimation.start();
+}
+
+void ChatWindow::setListCompact(bool compact)
+{
+    if (compact == m_listCompact)
+    {
+        return;
+    }
+    m_listCompact = compact;
+    m_listTitle->setVisible(!compact);
+    m_search->setVisible(!compact);
+    m_filtersBox->setVisible(!compact);
+    m_listHeader->setContentsMargins(compact ? 0 : 8, 0, compact ? 0 : 8, 0);
+    m_listHeader->setAlignment(compact ? Qt::AlignHCenter : Qt::Alignment());
+    m_listPanelLayout->setContentsMargins(compact ? 8 : 16, compact ? 16 : 28, compact ? 8 : 16, 16);
+    if (compact)
+    {
+        m_search->clear();  // a hidden filter would hide chats for no visible reason
+    }
+    refreshList();
+}
+
+void ChatWindow::placeListHandle()
+{
+    if (m_singleColumn || !m_listPanel->isVisible())
+    {
+        return;
+    }
+    const QRect list = m_listPanel->geometry();
+    const int gap = m_columns->spacing();
+    m_listHandle->setGeometry(list.right() + 1, list.top() + 24, gap, list.height() - 48);
+    m_listHandle->raise();
+}
+
+void ChatWindow::saveListState()
+{
+    QSettings settings;
+    settings.setValue(QStringLiteral("chatListWidth"), m_listWidth);
+    settings.setValue(QStringLiteral("chatListCollapsed"), m_listCollapsed);
+}
+
+void ChatWindow::setAsideOverlay(bool overlay)
+{
+    if (overlay == m_asideOverlay)
+    {
+        return;
+    }
+    m_asideOverlay = overlay;
+    m_asideAnimation.stop();
+    m_asideOpen = false;
+    if (overlay)
+    {
+        // Out of the row: a card floating over the right part of the chat.
+        m_columns->removeWidget(m_aside);
+        m_aside->hide();
+        m_aside->setFill(QColor(255, 255, 255, 246));
+        m_asideClose->show();
+    }
+    else
+    {
+        m_aside->setFill(QColor(255, 255, 255, 153));
+        m_aside->setFixedWidth(kAsideWidth);
+        m_asideClose->hide();
+        m_columns->addWidget(m_aside);
+    }
+}
+
+void ChatWindow::updateAsideVisibility()
+{
+    const bool chatShown = !m_current.isEmpty() && m_main->isVisible();
+    if (!m_asideOverlay)
+    {
+        m_aside->setVisible(chatShown && m_asideWanted);
+        return;
+    }
+    if (!chatShown)
+    {
+        m_asideOpen = false;
+        m_aside->hide();
+        return;
+    }
+    if (m_asideOpen && m_asideAnimation.state() != QAbstractAnimation::Running)
+    {
+        placeAsideOverlay(false);
+    }
+}
+
+void ChatWindow::placeAsideOverlay(bool hidden)
+{
+    const QRect main = m_main->geometry();
+    const int width = qMin(kAsideWidth, main.width() - 24);
+    m_aside->setFixedWidth(width);
+    m_aside->setGeometry(hidden ? main.right() + 1 : main.right() + 1 - width, main.top(), width, main.height());
+    m_asideClose->move(width - m_asideClose->width() - 14, 14);
+    m_asideClose->raise();
+    m_aside->raise();
+}
+
+void ChatWindow::slideAside(bool open)
+{
+    m_asideOpen = open;
+    const QRect main = m_main->geometry();
+    if (open)
+    {
+        if (!m_aside->isVisible())
+        {
+            placeAsideOverlay(true);
+            m_aside->show();
+        }
+        m_aside->raise();
+    }
+    m_asideAnimation.stop();
+    m_asideAnimation.setStartValue(m_aside->x());
+    m_asideAnimation.setEndValue(open ? main.right() + 1 - m_aside->width() : main.right() + 1);
+    m_asideAnimation.start();
+}
+
+void ChatWindow::toggleAside()
+{
+    if (m_asideOverlay)
+    {
+        slideAside(!m_asideOpen);
+        return;
+    }
+    m_asideWanted = !m_asideWanted;
+    updateAsideVisibility();
+    if (m_aside->isVisible())
+    {
+        fadeIn(m_aside, 200);
+    }
+}
+
+void ChatWindow::showListPage(bool list)
+{
+    m_showListPage = list;
+    if (!m_singleColumn)
+    {
+        return;
+    }
+    if (list)
+    {
+        m_asideOpen = false;
+    }
+    relayout();
+    fadeIn(list ? static_cast<QWidget *>(m_listPanel) : m_main, 200);
+}
+
+void ChatWindow::adaptChatView(int width)
+{
+    // Header: calls ("To be soon") go first, then the gaps shrink.
+    m_callsBox->setVisible(width >= 640);
+    m_infoButton->setVisible(true);
+    const int pad = width < 520 ? 14 : 24;
+    m_headerBox->layout()->setContentsMargins(pad, 14, pad, 14);
+    // Composer: attachments and voice are "To be soon" anyway - hide them in a narrow chat.
+    const bool roomy = width >= 560;
+    m_clipButton->setVisible(roomy);
+    m_micButton->setVisible(roomy);
+    m_soonLine->setVisible(roomy && height() >= 640);
+    m_composerBox->layout()->setContentsMargins(pad, 10, pad, roomy ? 18 : 12);
+    const int side = width < 520 ? 14 : 28;
+    m_messagesLayout->setContentsMargins(side, 20, side, 20);
+}
+
+void ChatWindow::keyPressEvent(QKeyEvent *event)
+{
+    if (event->key() == Qt::Key_Escape && m_asideOverlay && m_asideOpen)
+    {
+        slideAside(false);
+        return;
+    }
+    if (event->key() == Qt::Key_Escape && m_singleColumn && !m_showListPage)
+    {
+        showListPage(true);
+        return;
+    }
+    QWidget::keyPressEvent(event);
+}
+
+bool ChatWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::Resize || event->type() == QEvent::Move)
+    {
+        if (watched == m_listPanel)
+        {
+            placeListHandle();
+        }
+        else if (watched == m_main && m_asideOverlay && m_asideOpen && m_asideAnimation.state() != QAbstractAnimation::Running)
+        {
+            placeAsideOverlay(false);
+        }
+        else if (watched == m_chatView && event->type() == QEvent::Resize)
+        {
+            adaptChatView(m_chatView->width());
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
 
 void ChatWindow::paintEvent(QPaintEvent *)
 {

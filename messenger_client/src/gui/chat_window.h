@@ -9,10 +9,13 @@
 #include <QWidget>
 #include <memory>
 #include <optional>
+#include <QVariantAnimation>
 #include "app/chat_engine.h"
 
 class Avatar;
 class ChatRow;
+class IconButton;
+class QHBoxLayout;
 class IconWidget;
 class LinkLabel;
 class MessageBubble;
@@ -39,6 +42,9 @@ public:
 
 protected:
     void paintEvent(QPaintEvent *) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     struct Message
@@ -76,8 +82,25 @@ private:
     void openChat(const QString &key);
     void refreshList();
     void updateHeader();
+
+    // ---- adapting to the window size (Telegram-like) ----
+    // wide: all columns; narrower: the right column slides over the chat (the (i) button);
+    // narrower still: the chat list shrinks to avatars; narrowest: one column, list OR chat.
+    void relayout();
+    void setListWidth(int width);           // the list panel's width right now (also during animation)
+    void animateListWidth(int target);
+    void setListCompact(bool compact);      // avatars only
+    void placeListHandle();
+    void setAsideOverlay(bool overlay);
+    void updateAsideVisibility();
+    void placeAsideOverlay(bool hidden);    // hidden: just off the right edge of the chat
+    void toggleAside();
+    void slideAside(bool open);
+    void showListPage(bool list);           // one-column mode: the list or the chat
+    void adaptChatView(int width);          // header / composer for a narrow chat
+    void saveListState();
     void renderMessages();
-    void appendToView(const Message &message);
+    void appendToView(const Message &message, bool animate = false);  // animate: a new one, not a redraw
     void scrollToBottom();
     void sendCurrent();
     void updateAside();
@@ -104,6 +127,39 @@ private:
 
     std::unique_ptr<ChatEngine> m_engine;
     QHash<QString, Conversation> m_conversations;
+    // layout pieces that change with the window size
+    QVBoxLayout *m_outer = nullptr;
+    Panel *m_frame = nullptr;
+    QHBoxLayout *m_columns = nullptr;
+    QWidget *m_nav = nullptr;
+    Panel *m_listPanel = nullptr;
+    QVBoxLayout *m_listPanelLayout = nullptr;
+    QWidget *m_listHandle = nullptr;
+    QWidget *m_listTitle = nullptr;
+    QHBoxLayout *m_listHeader = nullptr;
+    QWidget *m_filtersBox = nullptr;
+    QWidget *m_main = nullptr;
+    IconButton *m_backButton = nullptr;
+    IconButton *m_infoButton = nullptr;
+    IconButton *m_asideClose = nullptr;   // only when the right column floats
+    QWidget *m_callsBox = nullptr;
+    QWidget *m_headerBox = nullptr;
+    QWidget *m_clipButton = nullptr;
+    QWidget *m_micButton = nullptr;
+    QWidget *m_soonLine = nullptr;
+    QWidget *m_composerBox = nullptr;
+    int m_listWidth = 300;            // the user's width (dragged), 260..420
+    bool m_listCollapsed = false;     // the user collapsed the list to avatars
+    bool m_listCompact = false;       // avatars only right now (user's choice or a narrow window)
+    int m_dragStartWidth = 0;
+    QVariantAnimation m_listAnimation;
+    bool m_asideOverlay = false;      // the right column floats over the chat
+    bool m_asideOpen = false;         // ...and is slid in
+    bool m_asideWanted = true;        // docked: the user may hide it with (i)
+    QVariantAnimation m_asideAnimation;
+    bool m_singleColumn = false;
+    bool m_showListPage = true;       // one-column mode: the list is shown, not the chat
+
     QHash<QString, QString> m_localToChat;        // local id of an outgoing message -> conversation key
     QString m_current;                            // key of the open conversation
     QString m_settingUp;                          // who we're doing X3DH with right now
