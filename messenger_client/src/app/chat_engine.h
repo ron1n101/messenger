@@ -54,17 +54,16 @@ public:
 
     // For the console: same thing with a done callback, so commands run strictly one by one.
     void sendText(const QString &peer, const QString &text, Done done);
-    
+
     // ---- Groups: pairwise fan-out, the server never learns a group exists ----
-    // A new group made by us (we + `members`). Nothing is sent until the first message.        
+    // A new group made by us (we + `members`). Nothing is sent until the first message.
     GroupInfo createGroup(const QString &name, const QStringList &members);
-    QList<GroupInfo> groups () const { return m_groups.all(); }
+    QList<GroupInfo> groups() const { return m_groups.all(); }
     std::optional<GroupInfo> findGroup(const QString &groupId) const { return m_groups.find(groupId); }
 
-    
     // For the GUI: one local id for the whole group message; the ticks are for all members together
     // (one tick - the server took every copy, two ticks - every member acked).
-    QString sendGroupMessage (const QString &groupId, const QString &text);
+    QString sendGroupMessage(const QString &groupId, const QString &text);
 
     // for the console: same thing with a done callback, so commands run strictly one by one.
     void sendGroupText(const QString &groupId, const QString &text, Done done);
@@ -84,7 +83,7 @@ public:
     void labSendTampered(const QString &peer, const QString &text, Done done);
     void labSendReordered(const QString &peer, const QStringList &texts, Done done);
     // A group message with a member list the sender made up (to show GroupStore rejecting it).
-    void labSendForgedGroup (const QString &peer, const GroupInfo &group, const QString &text, Done done);
+    void labSendForgedGroup(const QString &peer, const GroupInfo &group, const QString &text, Done done);
 
     QString username() const { return m_username; }
 
@@ -108,7 +107,7 @@ signals:
     void groupMessageReceived(const QString &groupId, const QString &from, const QString &text);
     // A group we didn't know appeared, or a member renamed it / changed the members.
     void groupChanged(const QString &groupId);
-    
+
     void outgoingChanged(const QString &localId, ChatEngine::Outgoing state, const QString &detail);
     // X3DH with this peer started (true) / finished (false).
     void sessionSetup(const QString &peer, bool inProgress);
@@ -138,11 +137,10 @@ private:
     using SessionDone = std::function<void(bool ok, const QString &error)>;
 
     void ensureSession(const QString &peer, SessionDone done);
-    // std::optional<EncryptedMessage> encryptFor(const QString &peer, const QString &text, QString *error = nullptr);
     std::optional<EncryptedMessage> encryptFor(const QString &peer, const Envelope &envelope, QString *error = nullptr);
-    void sendEnvelopeTo (QStringList peers, const Envelope &envelope, Done done);
-    // Every state chane of an outgoung message goes through here (group copies are summed up)
-    void report (const QString &localId, Outgoing state, const QString &detail);
+    void sendEnvelopeTo(QStringList peers, const Envelope &envelope, Done done);
+    // Every state change of an outgoing message goes through here (group copies are summed up)
+    void report(const QString &localId, Outgoing state, const QString &detail);
     void transmit(const QString &peer, const EncryptedMessage &message, const QString &localId);
     void deliver(const QString &localId);
     void markFailed(const QString &localId, const QString &reason);

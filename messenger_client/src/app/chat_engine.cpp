@@ -13,17 +13,6 @@ namespace {
     constexpr int kDeviceId = 1;               // one device per user, keeps things simple for now
     constexpr unsigned int kPreKeyCount = 100; // one-time prekeys uploaded at registration
 
-    // Bytes utf8(const QString &text)
-    // {
-    //     const QByteArray raw = text.toUtf8();
-    //     return Bytes(raw.begin(), raw.end());
-    // }
-
-    // QString fromUtf8(const Bytes &bytes)
-    // {
-    //     return QString::fromUtf8(reinterpret_cast<const char *>(bytes.data()), static_cast<int>(bytes.size()));
-    // }
-
     // Tail of the base64 for the log. Type 3 messages all start the same (key header),
     // but the end (ciphertext + MAC) is unique, and the server logs the full ciphertext,
     // so this is enough to match a client line with a server line.
@@ -303,31 +292,11 @@ void ChatEngine::ensureSession(const QString &peer, SessionDone done)
 
 std::optional<EncryptedMessage> ChatEngine::encryptFor(const QString &peer, const Envelope &envelope, QString *error)
 {
-    // try
-    // {
-    //     EncryptedMessage message = m_cipher->encrypt(peer.toStdString(), kDeviceId, utf8(text));
-    //     ++m_outgoingNumber;
-    //     log(QStringLiteral("encrypt"),
-    //         I18n::t("№%1 → %2: «%3» → %4, %5 байт, base64 %6", "#%1 → %2: «%3» → %4, %5 bytes, base64 %6")
-    //             .arg(m_outgoingNumber).arg(peer, text, typeName(message.type))
-    //             .arg(message.body.size()).arg(preview(message.body)));
-    //     return message;
-    // }
-    // catch (const CryptoException &exception)
-    // {
-    //     log(QStringLiteral("encrypt"), I18n::t("не вдалося зашифрувати: ", "encryption failed: ")
-    //                                        + QString::fromUtf8(exception.what()));
-    //     if (error)
-    //     {
-    //         *error = I18n::t("не вдалося зашифрувати", "encryption failed");
-    //     }
-    //     return std::nullopt;
-    // }
     try
-    {   
+    {
         EncryptedMessage message = m_cipher->encrypt(peer.toStdString(), kDeviceId, EnvelopeCodec::encode(envelope));
         ++m_outgoingNumber;
-        const QString where = envelope.group ? QStringLiteral (" [%1]").arg(envelope.group->name) : QString();
+        const QString where = envelope.group ? QStringLiteral(" [%1]").arg(envelope.group->name) : QString();
         log(QStringLiteral("encrypt"),
             I18n::t("№%1 → %2%7: «%3» → %4, %5 байт, base64 %6", "#%1 → %2%7: «%3» → %4, %5 bytes, base64 %6")
                 .arg(m_outgoingNumber).arg(peer, envelope.text, typeName(message.type))
@@ -336,7 +305,7 @@ std::optional<EncryptedMessage> ChatEngine::encryptFor(const QString &peer, cons
     }
     catch (const CryptoException &exception)
     {
-        log (QStringLiteral ("encrypt"), I18n::t("не вдалося зашифрувати: ", "encryption failed: ") + QString::fromUtf8(exception.what()));
+        log(QStringLiteral("encrypt"), I18n::t("не вдалося зашифрувати: ", "encryption failed: ") + QString::fromUtf8(exception.what()));
         if (error)
         {
             *error = I18n::t("не вдалося зашифрувати", "encryption failed");
@@ -356,8 +325,7 @@ void ChatEngine::markFailed(const QString &localId, const QString &reason)
 {
     if (m_pending.contains(localId))
     {
-        // emit outgoingChanged(localId, Outgoing::Failed, reason);
-        report (localId, Outgoing::Failed, reason);
+        report(localId, Outgoing::Failed, reason);
     }
 }
 
@@ -709,8 +677,7 @@ void ChatEngine::handleFrame(const QJsonObject &frame)
         {
             it->serverId = serverId;
             m_serverToLocal.insert(serverId, localId);
-            // emit outgoingChanged(localId, Outgoing::Sent, QString());
-            report (localId, Outgoing::Sent, QString());
+            report(localId, Outgoing::Sent, QString());
         }
     }
     else if (kind == QLatin1String("delivered"))
@@ -719,8 +686,7 @@ void ChatEngine::handleFrame(const QJsonObject &frame)
         const QString localId = m_serverToLocal.take(frame.value("id").toString());
         if (m_pending.remove(localId) > 0)
         {
-            // emit outgoingChanged(localId, Outgoing::Delivered, QString());
-            report (localId, Outgoing::Delivered, QString());
+            report(localId, Outgoing::Delivered, QString());
         }
     }
     else if (kind == QLatin1String("error"))
@@ -872,8 +838,7 @@ void ChatEngine::handleDisconnect(int code, const QString &reason)
     {
         if (it->serverId.isEmpty())
         {
-            // emit outgoingChanged(it.key(), Outgoing::Failed, I18n::t("з'єднання втрачено", "connection lost"));
-            report (it.key(), Outgoing::Failed, I18n::t("з'єднання втрачено", "connection lost"));
+            report(it.key(), Outgoing::Failed, I18n::t("з'єднання втрачено", "connection lost"));
         }
     }
 
