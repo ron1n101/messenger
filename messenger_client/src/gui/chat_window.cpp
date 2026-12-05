@@ -191,6 +191,7 @@ ChatWindow::ChatWindow(ChatEngine *engine, QWidget *parent) : QWidget(parent), m
     connect(e, &ChatEngine::groupMessageReceived, this, &ChatWindow::onGroupReceived);
     connect(e, &ChatEngine::groupChanged, this, &ChatWindow::onGroupChanged);
     connect(e, &ChatEngine::groupMembersAdded, this, &ChatWindow::onGroupMembersAdded);
+    connect(e, &ChatEngine::groupMembersRemoved, this, &ChatWindow::onGroupMembersRemoved);
     connect(e, &ChatEngine::messageRejected, this, &ChatWindow::onRejected);
     connect(e, &ChatEngine::outgoingChanged, this, &ChatWindow::onOutgoing);
     connect(e, &ChatEngine::sessionSetup, this, &ChatWindow::onSessionSetup);
@@ -528,10 +529,20 @@ QWidget *ChatWindow::buildAside()
     addMembers->setToolTip(I18n::t("Додати людей до групи", "Add people to the group"));
     connect(addMembers, &LinkLabel::clicked, this, &ChatWindow::showAddMembers);
     membersHeader->addWidget(addMembers);
+    m_addMembers = addMembers;
     membersLayout->addLayout(membersHeader);
     m_membersList = label(QString(), Theme::sans(13), Theme::ink, m_membersCard, true);
     m_membersList->setTextFormat(Qt::RichText);
+    m_membersList->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+    // the owner sees "remove" next to every other member: <a href="remove:bob">
+    connect(m_membersList, &QLabel::linkActivated, this, [this](const QString &link) {
+        if (link.startsWith(QStringLiteral("remove:"))) confirmRemove(link.mid(7));
+    });
     membersLayout->addWidget(m_membersList);
+    auto *leave = new LinkLabel(I18n::t("Вийти з групи", "Leave the group"), Theme::sans(13), Theme::error, m_membersCard);
+    connect(leave, &LinkLabel::clicked, this, &ChatWindow::confirmLeave);
+    membersLayout->addWidget(leave, 0, Qt::AlignLeft);
+    m_leaveGroup = leave;
     m_membersCard->hide();
     layout->addWidget(m_membersCard);
 
@@ -734,6 +745,11 @@ void ChatWindow::updateHeader()
         m_asideAvatar->setColors(Theme::ink, Qt::white);
     }
     m_headerName->setText(chat.title);
+    // In a group we've left (or were removed from) there's nothing to write.
+    const bool canWrite = !group || group->members.contains(m_engine->username());
+    m_composer->setEnabled(canWrite);
+    m_composer->setPlaceholderText(canWrite ? I18n::t("Напишіть повідомлення…", "Write a message…")
+                                            : I18n::t("Ви не в цій групі", "You're not in this group"));
     m_headerNote->setText(group ? I18n::t("група · учасників: %1", "group · %1 members").arg(group->members.size())
                                 : I18n::t("наскрізне шифрування", "end-to-end encrypted"));
 }
@@ -883,22 +899,41 @@ void ChatWindow::updateAside()
         int ready = 0;
         int others = 0;
         QStringList rows;
-        for (const QString &member : group->members)
+        const QString me = m_engine->username();
+        const bool member = group->members.contains(me);
+        const bool owner = member && group->owner == me;
+        const QString grey = QStringLiteral(" <span style='color:#8a8a90'>· %1</span>");
+        for (const QString &name : group->members)
         {
-            if (member == m_engine->username())
+            QString row = name.toHtmlEscaped();
+            if (name == group->owner)
             {
-                rows << QStringLiteral("%1 <span style='color:#8a8a90'>· %2</span>")
-                            .arg(member.toHtmlEscaped(), I18n::t("ви", "you"));
+                row += grey.arg(I18n::t("творець", "owner"));
+            }
+            if (name == me)
+            {
+                rows << row + grey.arg(I18n::t("ви", "you"));
                 continue;
             }
             ++others;
-            const bool has = m_engine->hasSession(member);
+            const bool has = m_engine->hasSession(name);
             ready += has ? 1 : 0;
-            rows << QStringLiteral("%1 <span style='color:#8a8a90'>· %2</span>")
-                        .arg(member.toHtmlEscaped(), has ? I18n::t("сесія є", "session")
-                                                         : I18n::t("сесії ще немає", "no session yet"));
+            row += grey.arg(has ? I18n::t("сесія є", "session") : I18n::t("сесії ще немає", "no session yet"));
+            if (owner)
+            {
+                row += QStringLiteral(" · <a href='remove:%1' style='color:#b3261e; text-decoration:none'>%2</a>")
+                           .arg(name.toHtmlEscaped(), I18n::t("видалити", "remove"));
+            }
+            rows << row;
         }
-        session = ready == others;
+        if (!member)
+        {
+            rows << QStringLiteral("<span style='color:#8a8a90'>%1</span>")
+                        .arg(I18n::t("Ви більше не в цій групі.", "You're no longer in this group."));
+        }
+        m_addMembers->setVisible(member);
+        m_leaveGroup->setVisible(member);
+        session = others > 0 && ready == others;
         m_asideHandle->setText(I18n::t("група · учасників: %1", "group · %1 members").arg(group->members.size()));
         m_membersList->setText(rows.join(QStringLiteral("<br>")));
         m_sessionTitle->setText(I18n::t("Сесії: %1 з %2", "Sessions: %1 of %2").arg(ready).arg(others));
@@ -985,6 +1020,45 @@ void ChatWindow::showAddMembers()
     overlay->open();
 }
 
+void ChatWindow::confirmLeave()
+{
+    const std::optional<GroupInfo> group = currentGroup();
+    if (!group)
+    {
+        return;
+    }
+    auto *overlay = new ConfirmOverlay(
+        I18n::t("Вийти з групи?", "Leave the group?"),
+        I18n::t("Учасники «%1» дізнаються, що ви вийшли, і більше не надсилатимуть вам повідомлення групи. "
+                "Повернутися можна, лише якщо вас знову додадуть.",
+                "The members of «%1» will learn that you left and won't send you the group's messages any more. "
+                "You can only come back if someone adds you again.").arg(group->name),
+        I18n::t("Вийти", "Leave"), this);
+    const QString groupId = group->id;
+    connect(overlay, &ConfirmOverlay::confirmed, this, [this, groupId]() { m_engine->leaveGroup(groupId); });
+    overlay->open();
+}
+
+void ChatWindow::confirmRemove(const QString &member)
+{
+    const std::optional<GroupInfo> group = currentGroup();
+    if (!group)
+    {
+        return;
+    }
+    auto *overlay = new ConfirmOverlay(
+        I18n::t("Видалити %1?", "Remove %1?").arg(member),
+        I18n::t("%1 отримає сповіщення про видалення, а нові повідомлення групи до %1 більше не надходитимуть: "
+                "кожна копія шифрується окремо, тож змінювати ключі не потрібно.",
+                "%1 will be told about it, and the group's new messages won't be sent to them any more: "
+                "every copy is encrypted separately, so there are no keys to rotate.").arg(member),
+        I18n::t("Видалити", "Remove"), this);
+    const QString groupId = group->id;
+    connect(overlay, &ConfirmOverlay::confirmed, this,
+            [this, groupId, member]() { m_engine->removeGroupMember(groupId, member); });
+    overlay->open();
+}
+
 void ChatWindow::showNewGroup()
 {
     ChatEngine *engine = m_engine.get();
@@ -1060,26 +1134,56 @@ void ChatWindow::onGroupChanged(const QString &groupId)
     refreshList();
 }
 
+void ChatWindow::addGroupEvent(const QString &groupId, const QString &text)
+{
+    Message message;
+    message.event = true;
+    message.text = text;
+    message.time = QDateTime::currentDateTime();
+    message.state = ChatEngine::Outgoing::Delivered;
+    addIncoming(groupKey(groupId), message);
+}
+
 void ChatWindow::onGroupMembersAdded(const QString &groupId, const QString &by, const QStringList &added)
 {
     const QString me = m_engine->username();
-    Message message;
-    message.event = true;
-    message.time = QDateTime::currentDateTime();
-    message.state = ChatEngine::Outgoing::Delivered;
+    const QString names = added.join(QStringLiteral(", "));
     if (by == me)
     {
-        message.text = I18n::t("Ви додали: %1", "You added: %1").arg(added.join(QStringLiteral(", ")));
+        addGroupEvent(groupId, I18n::t("Ви додали: %1", "You added: %1").arg(names));
     }
     else if (added == QStringList {me})
     {
-        message.text = I18n::t("%1 додає вас до групи", "%1 added you to the group").arg(by);
+        addGroupEvent(groupId, I18n::t("%1 додає вас до групи", "%1 added you to the group").arg(by));
     }
     else
     {
-        message.text = I18n::t("%1 додає: %2", "%1 added: %2").arg(by, added.join(QStringLiteral(", ")));
+        addGroupEvent(groupId, I18n::t("%1 додає: %2", "%1 added: %2").arg(by, names));
     }
-    addIncoming(groupKey(groupId), message);
+}
+
+void ChatWindow::onGroupMembersRemoved(const QString &groupId, const QString &by, const QStringList &removed)
+{
+    const QString me = m_engine->username();
+    const QString names = removed.join(QStringLiteral(", "));
+    const bool left = removed == QStringList {by};
+    if (by == me)
+    {
+        addGroupEvent(groupId, left ? I18n::t("Ви вийшли з групи", "You left the group")
+                                    : I18n::t("Ви видалили: %1", "You removed: %1").arg(names));
+    }
+    else if (left)
+    {
+        addGroupEvent(groupId, I18n::t("%1 виходить з групи", "%1 left the group").arg(by));
+    }
+    else if (removed.contains(me))
+    {
+        addGroupEvent(groupId, I18n::t("%1 видаляє вас з групи", "%1 removed you from the group").arg(by));
+    }
+    else
+    {
+        addGroupEvent(groupId, I18n::t("%1 видаляє: %2", "%1 removed: %2").arg(by, names));
+    }
 }
 
 void ChatWindow::addIncoming(const QString &key, const Message &message)

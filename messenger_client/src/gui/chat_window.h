@@ -85,6 +85,8 @@ private:
     void showNewChat();
     void showNewGroup();
     void showAddMembers();
+    void confirmLeave();
+    void confirmRemove(const QString &member);
     void showAbout();
     void appendLog(const QDateTime &time, const QString &tag, const QString &text);
 
@@ -92,6 +94,8 @@ private:
     void onGroupReceived(const QString &groupId, const QString &from, const QString &text);
     void onGroupChanged(const QString &groupId);
     void onGroupMembersAdded(const QString &groupId, const QString &by, const QStringList &added);
+    void onGroupMembersRemoved(const QString &groupId, const QString &by, const QStringList &removed);
+    void addGroupEvent(const QString &groupId, const QString &text);
     void addIncoming(const QString &key, const Message &message);
     void onRejected(const QString &from, const QString &reason);
     void onOutgoing(const QString &localId, ChatEngine::Outgoing state, const QString &detail);
@@ -143,6 +147,8 @@ private:
     QLabel *m_sessionNote = nullptr;
     Panel *m_membersCard = nullptr;
     QLabel *m_membersList = nullptr;
+    QWidget *m_addMembers = nullptr;
+    QWidget *m_leaveGroup = nullptr;
     QWidget *m_safetyCard = nullptr;
     QPlainTextEdit *m_log = nullptr;
 };

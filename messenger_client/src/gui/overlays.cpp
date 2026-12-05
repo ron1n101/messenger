@@ -458,6 +458,22 @@ void NewGroupOverlay::checkNext(int request)
     });
 }
 
+// ---- ConfirmOverlay --------------------------------------------------------------------
+
+ConfirmOverlay::ConfirmOverlay(const QString &title, const QString &text, const QString &confirm, QWidget *host)
+    : Overlay(title, 460, host)
+{
+    QWidget *card = body()->parentWidget();
+    body()->addWidget(label(text, Theme::sans(14), Theme::muted, card, true));
+    auto *button = new PillButton(confirm, card);
+    button->setFixedHeight(48);
+    body()->addWidget(button);
+    connect(button, &PillButton::clicked, this, [this]() {
+        emit confirmed();
+        closeOverlay();
+    });
+}
+
 // ---- AboutOverlay -----------------------------------------------------------------------
 
 AboutOverlay::AboutOverlay(QWidget *host) : Overlay(I18n::t("Про програму", "About"), 560, host)

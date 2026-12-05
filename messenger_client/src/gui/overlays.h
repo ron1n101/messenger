@@ -103,6 +103,17 @@ private:
     int m_request = 0;
 };
 
+// A yes/no question in the same style ("Leave the group?"). `confirmed` when the black button is pressed.
+class ConfirmOverlay : public Overlay
+{
+    Q_OBJECT
+public:
+    ConfirmOverlay(const QString &title, const QString &text, const QString &confirm, QWidget *host);
+
+signals:
+    void confirmed();
+};
+
 // "About": what this is, what it's built on, licenses (libsignal is GPL-3.0).
 class AboutOverlay : public Overlay
 {
