@@ -55,9 +55,10 @@ namespace {
 LoginWindow::LoginWindow(const QUrl &serverUrl, QWidget *parent) : QWidget(parent), m_serverUrl(serverUrl)
 {
     setWindowTitle(I18n::t("Tirelys — вхід", "Tirelys — sign in"));
-    setMinimumSize(980, 680);
+    setMinimumWidth(980);  // the height follows the form (layoutCard)
 
     m_card = new Panel(kCardRadius, Qt::white, Qt::transparent, this);
+    m_card->installEventFilter(this);
     auto *cardLayout = new QHBoxLayout(m_card);
     cardLayout->setContentsMargins(0, 0, 0, 0);
     cardLayout->setSpacing(0);
@@ -161,7 +162,9 @@ LoginWindow::LoginWindow(const QUrl &serverUrl, QWidget *parent) : QWidget(paren
     content->addLayout(fields);
 
     // "Other ways" - phone, Google, Apple: marked "To be soon…" in the mockup.
-    auto *others = new QVBoxLayout();
+    m_others = new QWidget(column);
+    auto *others = new QVBoxLayout(m_others);
+    others->setContentsMargins(0, 0, 0, 0);
     others->setSpacing(8);
     auto *separator = new QHBoxLayout();
     separator->setSpacing(14);
@@ -182,7 +185,7 @@ LoginWindow::LoginWindow(const QUrl &serverUrl, QWidget *parent) : QWidget(paren
     tiles->addWidget(soonTile(QStringLiteral("Google"), column));
     tiles->addWidget(soonTile(QStringLiteral("Apple"), column));
     others->addLayout(tiles);
-    content->addLayout(others);
+    content->addWidget(m_others);
 
     auto *promptRow = new QHBoxLayout();
     promptRow->setSpacing(6);
@@ -401,11 +404,41 @@ void LoginWindow::keyPressEvent(QKeyEvent *event)
 
 void LoginWindow::layoutCard()
 {
+    // The card is placed by hand, so its layout can't stop the window from getting too small:
+    // without this the fields were squeezed on top of each other in a low window.
+    // The window may not get lower than the form needs (sign-up has one field more, an error
+    // adds a line), and the margins give up space before the form does.
+    // On a low screen the decorative "other ways" row is the first thing to go.
+    const int othersHeight = m_others->sizeHint().height() + 20;  // + the column's spacing
+    const int full = m_card->minimumSizeHint().height() + (m_others->isHidden() ? othersHeight : 0);
+    const int compact = full - othersHeight;
+    const int minimumHeight = compact + 2 * 24;
+    if (minimumHeight != minimumSize().height())
+    {
+        setMinimumHeight(minimumHeight);  // grows the window if it's lower; then we're called again
+    }
+    const bool roomForOthers = height() - 2 * 24 >= full;
+    if (m_others->isHidden() == roomForOthers)
+    {
+        m_others->setVisible(roomForOthers);
+    }
+    const int needed = roomForOthers ? full : compact;
+
     // Margins like the mockup (70 top/bottom, 120 on the sides), card at most 1200 wide.
     const int marginX = qBound(24, (width() - 1200) / 2, 120);
-    const int marginY = qBound(24, height() / 12, 70);
+    const int marginY = qBound(24, qMin(height() / 12, (height() - needed) / 2), 70);
     const int cardWidth = qMin(1200, width() - 2 * marginX);
-    m_card->setGeometry((width() - cardWidth) / 2, marginY, cardWidth, height() - 2 * marginY);
+    m_card->setGeometry((width() - cardWidth) / 2, marginY, cardWidth, qMax(needed, height() - 2 * marginY));
+}
+
+bool LoginWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    // Something on the card appeared or disappeared (mode switch, an error line): re-check the size.
+    if (watched == m_card && event->type() == QEvent::LayoutRequest)
+    {
+        QTimer::singleShot(0, this, &LoginWindow::layoutCard);
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void LoginWindow::resizeEvent(QResizeEvent *)
