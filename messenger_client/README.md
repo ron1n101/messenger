@@ -2,7 +2,7 @@
 
 C++17 client for the E2EE messenger: a crypto core on OpenSSL 3, the Signal Protocol
 (libsignal-protocol-c: X3DH + Double Ratchet), networking on Qt 6, a desktop client `messenger_gui`
-(Tirelys, built from the "Final design (MVP)" mockup) and a console client `messenger_cli`.
+(Tirelys) and a console client `messenger_cli`.
 
 ## What you need
 
